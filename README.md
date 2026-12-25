@@ -8,7 +8,38 @@ Starter repository scaffold for an event-driven multi-agent QA platform.
 
 The repository includes a GitHub Actions health workflow at `.github/workflows/smoke.yml` that runs on every push and pull request to `main` and `develop`, and it can also be started manually from the Actions tab with `workflow_dispatch`.
 
-The workflow brings up the compose stack, waits for the API to become healthy, verifies `GET /health` and `GET /openapi.json`, and uploads `openapi.json` as an artifact for investigation.
+The `unit` job checks for unused imports and runs the unit tests. The `health` job brings up the compose stack with a stub model instead of Ollama (`docker-compose.stub.yml`), seeds the default domain, runs the requirements analysis regression and all six task types, and uploads `openapi.json` and the service logs as an artifact for investigation.
+
+## Unit tests
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+## Running without Ollama
+
+`docker-compose.stub.yml` replaces Ollama with a stub that returns fixed answers through the same gateway code:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.stub.yml up -d --build
+make seed-domain
+bash scripts/test_mvp_v2_chain.sh
+```
+
+## Model provider
+
+The LLM gateway supports Ollama only. Set `OLLAMA_URL` to use an instance other than the one on the host (`http://host.docker.internal:11434`). Any other `model_provider` is rejected by the gateway with HTTP 400.
+
+When the gateway fails or the model returns nothing usable, the task still completes, but with a template. Such results have `"fallback": true` and a `fallback_reason`, both in the artifact and in the `qa.agent.task.completed` event.
+
+If a task cannot be queued in Kafka, `POST /api/tasks` returns HTTP 503 and the task is stored as `failed`.
+
+## Network access
+
+The services have no authentication, so the compose file publishes all ports on `127.0.0.1` only.
 
 ## Local smoke suite
 
@@ -17,8 +48,6 @@ Use the local smoke flow for the real end-to-end QA agent check with migrations,
 ### Full smoke run
 
 ```bash
-cd ~/projects/qa-agent-platform/qa-agent-platform
-
 make smoke-up
 make seed-domain
 make smoke
@@ -37,8 +66,6 @@ The seeded default domain is:
 For a faster local check, run smoke against a single task type.
 
 ```bash
-cd ~/projects/qa-agent-platform/qa-agent-platform
-
 make seed-domain
 make smoke-one-test-case
 make smoke-logs

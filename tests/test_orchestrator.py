@@ -1,0 +1,216 @@
+import json
+
+import pytest
+import requests
+
+from backend.services.qa_orchestrator import app as orchestrator
+from backend.services.qa_orchestrator import clients, handlers, runtime
+from backend.services.qa_orchestrator.builders import build_requirements_analysis_prompt
+from backend.services.qa_result_service.app import _validate_artifact
+
+ARTIFACT_TYPES = {
+    "test_case_generation": "qa_test_case_bundle",
+    "requirements_analysis": "qa_requirement_analysis",
+    "manual_test_case_review": "qa_test_case_review_report",
+    "test_plan": "qa_test_plan",
+    "test_report": "qa_test_report",
+    "release_readiness": "qa_release_readiness_report",
+}
+
+
+def http_response(status: int, body: dict) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(body).encode()
+    return response
+
+
+@pytest.fixture
+def services(monkeypatch):
+    """Fake HTTP services: answers by URL suffix, records requests."""
+    answers = {
+        "/generate": (200, {"raw_output": {}, "normalized_output": {}}),
+        "/api/knowledge/search": (200, {"results": []}),
+        "/api/domains/context-search": (200, {"items": []}),
+        "/internal/results": (200, {}),
+    }
+    calls = {}
+
+    def post(url, json, timeout):
+        path = "/" + url.split("/", 3)[3]
+        calls[path] = json
+        status, body = answers[path]
+        return http_response(status, body)
+
+    monkeypatch.setattr(clients.requests, "post", post)
+    post.answers, post.calls = answers, calls
+    return post
+
+
+def model_output(services, **output):
+    services.answers["/generate"] = (200, {
+        "raw_output": output,
+        "normalized_output": {"provider": "ollama", "model_name": "llama3", **output},
+    })
+
+
+def make_event(task_type="test_case_generation", **fields):
+    return {
+        "task_id": "task-1",
+        "task_type": task_type,
+        "model_provider": "ollama",
+        "model_name": "llama3",
+        "input": {"title": "Checkout", "requirement_text": "User pays by card"},
+        **fields,
+    }
+
+
+def run(event) -> dict:
+    """Run the handler and pass its artifact through the result service schema."""
+    return _validate_artifact(orchestrator.get_task_handler(event["task_type"])(event)["artifact"])
+
+
+def test_model_output_reaches_the_artifact(services):
+    model_output(services, summary="From the model", test_cases=[{"id": "TC-9", "title": "Pay by card"}])
+    artifact = run(make_event())
+    assert artifact["summary"] == "From the model"
+    assert [case["id"] for case in artifact["test_cases"]] == ["TC-9"]
+    assert artifact["generated_by"]["provider"] == "ollama"
+    assert artifact["fallback"] is False
+    assert services.calls["/generate"]["provider"] == "ollama"
+
+
+@pytest.mark.parametrize("task_type", ARTIFACT_TYPES)
+def test_gateway_failure_is_visible_in_the_stored_artifact(services, task_type):
+    services.answers["/generate"] = (400, {"detail": {"error": "unsupported_provider"}})
+    artifact = run(make_event(task_type))
+    assert artifact["artifact_type"] == ARTIFACT_TYPES[task_type]
+    assert artifact["fallback"] is True
+    assert "HTTP 400" in artifact["fallback_reason"]
+    assert "unsupported_provider" in artifact["fallback_reason"]
+    assert artifact["generated_by"]["provider"] == "fallback"
+
+
+def test_empty_test_cases_are_a_fallback(services):
+    model_output(services, summary="Nothing to test")
+    artifact = run(make_event())
+    assert artifact["fallback"] is True
+    assert artifact["fallback_reason"] == "empty_test_cases"
+    assert len(artifact["test_cases"]) == 3
+
+
+def test_empty_report_does_not_claim_passed_tests(services):
+    model_output(services, summary="")
+    artifact = run(make_event("test_report", input={"executed_tests": ["login", "deposit"]}))
+    assert artifact["fallback"] is True
+    assert artifact["pass_fail_blocked"] == {"passed": 0, "failed": 0, "blocked": 0}
+
+
+@pytest.mark.parametrize("task_type", ["requirements_analysis", "test_report"])
+def test_risk_severity_is_rendered_once(services, task_type):
+    model_output(services, summary="ok", risks=[{"title": "Outage", "severity": "high", "description": "No failover"}])
+    assert run(make_event(task_type))["risks"] == ["Outage (high): No failover"]
+
+
+def test_domain_context_is_used_in_prompt_and_kept_in_artifact(services):
+    model_output(services, summary="ok")
+    services.answers["/api/domains/context-search"] = (200, {"items": [
+        {"context_file_id": "ctx-1", "chunk_id": "c-1", "chunk_index": 0, "title": "Limits", "content": "Five per day"},
+    ]})
+    artifact = run(make_event("requirements_analysis", domain_id="dom-1"))
+    assert "Five per day" in services.calls["/generate"]["prompt"]
+    assert artifact["domain_id"] == "dom-1"
+    assert artifact["used_context"][0]["context_file_id"] == "ctx-1"
+
+
+def test_knowledge_search_results_reach_the_prompt(services):
+    model_output(services, summary="ok")
+    services.answers["/api/knowledge/search"] = (200, {"results": [{"title": "KB", "content": "Refund rules"}]})
+    run(make_event("requirements_analysis"))
+    assert "Refund rules" in services.calls["/generate"]["prompt"]
+
+
+def test_requirements_prompt_accepts_story_fields():
+    prompt = build_requirements_analysis_prompt({"story_title": "Restore", "story_description": "After reinstall"}, {})
+    assert "TITLE:\nRestore" in prompt
+    assert "REQUIREMENT TEXT:\nAfter reinstall" in prompt
+
+
+@pytest.fixture
+def statuses(monkeypatch):
+    published = []
+    monkeypatch.setattr(
+        orchestrator.runtime, "publish_status", lambda task_id, state, topic, extra: published.append((state, extra))
+    )
+    return published
+
+
+def test_completed_event_reports_fallback(services, statuses):
+    services.answers["/generate"] = (502, {"detail": "down"})
+    orchestrator.process_task_event(make_event())
+    state, extra = statuses[-1]
+    assert state == "completed"
+    assert extra["fallback"] is True
+    assert "down" in extra["fallback_reason"]
+
+
+def test_failure_to_store_the_result_fails_the_task(services, statuses):
+    services.answers["/internal/results"] = (500, {})
+    orchestrator.process_task_event(make_event())
+    assert [state for state, _ in statuses] == ["running", "failed"]
+
+
+class Message:
+    offset = 0
+
+    def __init__(self, value):
+        self.value = value
+
+
+def make_runtime(process):
+    return runtime.OrchestratorRuntime(
+        kafka_bootstrap_servers="kafka:9092",
+        consumer_group="group",
+        task_created_topic="created",
+        task_status_topic="status",
+        database_url="",
+        process_task_event=process,
+    )
+
+
+def test_consumer_loop_survives_errors(monkeypatch):
+    processed = []
+
+    def process(event):
+        processed.append(event["task_id"])
+        if event["task_id"] == "bad":
+            raise RuntimeError("boom")
+        worker.stop_event.set()
+
+    class Consumer(list):
+        def close(self):
+            pass
+
+    worker = make_runtime(process)
+    worker.producer = object()
+    attempts = [ConnectionError("no brokers"), Consumer([Message(None), Message({"task_id": "bad"}), Message({"task_id": "good"})])]
+
+    def create_consumer():
+        attempt = attempts.pop(0)
+        if isinstance(attempt, Exception):
+            raise attempt
+        return attempt
+
+    monkeypatch.setattr(worker, "create_consumer", create_consumer)
+    monkeypatch.setattr(runtime, "CONSUMER_RETRY_SECONDS", 0)
+    worker.consume_loop()
+    assert processed == ["bad", "good"]
+
+
+@pytest.mark.parametrize("value, event", [(b'{"a": 1}', {"a": 1}), (b"not json", None), (b"\xff", None), (None, None)])
+def test_decode_event(value, event):
+    assert runtime._decode_event(value) == event
+
+
+def test_unknown_task_type_uses_generic_handler():
+    assert orchestrator.get_task_handler("something") is handlers.handle_generic_task

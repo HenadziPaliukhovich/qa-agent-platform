@@ -223,6 +223,12 @@
       border: 1px solid rgba(56,189,248,.2);
     }
 
+    .badge.warning {
+      background: rgba(245,158,11,.12);
+      color: var(--warning);
+      border-color: rgba(245,158,11,.3);
+    }
+
     .list {
       display: grid;
       gap: 10px;
@@ -540,9 +546,9 @@
         const button = document.createElement('button');
         button.className = `domain-item ${state.selectedDomain?.domain_id === domain.domain_id ? 'active' : ''}`;
         button.innerHTML = `
-          <strong>${domain.name}</strong>
-          <small>${domain.slug}</small>
-          <small>${domain.status} · ${domain.context_files_count ?? 0} context files</small>
+          <strong>${escapeHtml(domain.name)}</strong>
+          <small>${escapeHtml(domain.slug)}</small>
+          <small>${escapeHtml(domain.status)} · ${escapeHtml(domain.context_files_count ?? 0)} context files</small>
         `;
         button.addEventListener('click', () => selectDomain(domain.domain_id));
         els.domainsList.appendChild(button);
@@ -558,12 +564,12 @@
       els.selectedDomainSummary.innerHTML = `
         <div class="list">
           <div class="item">
-            <strong>${d.name}</strong>
-            <div class="muted">${d.slug}</div>
-            <div>${d.description || 'No description yet.'}</div>
+            <strong>${escapeHtml(d.name)}</strong>
+            <div class="muted">${escapeHtml(d.slug)}</div>
+            <div>${escapeHtml(d.description || 'No description yet.')}</div>
             <div class="row">
-              <span class="badge">${d.status}</span>
-              <span class="muted">Tags: ${(d.tags || []).join(', ') || '—'}</span>
+              <span class="badge">${escapeHtml(d.status)}</span>
+              <span class="muted">Tags: ${escapeHtml((d.tags || []).join(', ') || '—')}</span>
             </div>
           </div>
         </div>
@@ -612,15 +618,15 @@
         el.className = 'item';
         el.innerHTML = `
           <div>
-            <strong>${file.title}</strong>
-            <div class="muted">${file.context_file_id}</div>
+            <strong>${escapeHtml(file.title)}</strong>
+            <div class="muted">${escapeHtml(file.context_file_id)}</div>
           </div>
           <div class="row">
-            <span class="badge">v${file.version}</span>
-            <span class="muted">chunks: ${file.chunk_count ?? 0}</span>
-            <span class="muted">${file.file_name || 'no file name'}</span>
+            <span class="badge">v${escapeHtml(file.version)}</span>
+            <span class="muted">chunks: ${escapeHtml(file.chunk_count ?? 0)}</span>
+            <span class="muted">${escapeHtml(file.file_name || 'no file name')}</span>
           </div>
-          <div class="muted">Tags: ${(file.tags || []).join(', ') || '—'}</div>
+          <div class="muted">Tags: ${escapeHtml((file.tags || []).join(', ') || '—')}</div>
           <div class="item-actions">
             <button class="secondary" type="button" data-action="edit">Edit</button>
             <button class="danger" type="button" data-action="delete">Delete</button>
@@ -651,15 +657,17 @@
       els.resultView.innerHTML = `
         <div class="item">
           <strong>Task</strong>
-          <div class="muted">${state.lastTaskId || '—'}</div>
+          <div class="muted">${escapeHtml(state.lastTaskId || '—')}</div>
           <div class="row">
-            <span class="badge">${result.schema_name || 'result'}</span>
-            <span class="muted">Domain: ${result.domain_id || '—'}</span>
+            <span class="badge">${escapeHtml(result.artifact_type || 'result')}</span>
+            ${result.fallback ? '<span class="badge warning">fallback</span>' : ''}
+            <span class="muted">Domain: ${escapeHtml(result.domain_id || '—')}</span>
           </div>
+          ${result.fallback ? `<div class="muted">The model gave no usable answer, this is a template: ${escapeHtml(result.fallback_reason || 'unknown reason')}</div>` : ''}
         </div>
         <div class="item">
           <strong>Content JSON</strong>
-          <div class="code">${escapeHtml(JSON.stringify(result.content || {}, null, 2))}</div>
+          <div class="code">${escapeHtml(JSON.stringify(result, null, 2))}</div>
         </div>
         <div class="item">
           <strong>Used context</strong>
@@ -695,7 +703,7 @@
     async function selectDomain(domainId) {
       state.selectedDomain = await api(`/api/domains/${domainId}`);
       state.profile = await api(`/api/domains/${domainId}/profile`);
-      const contextData = await api(`/api/domains/${domainId}/context-files`, {}, RAG_API_BASE);
+      const contextData = await api(`/api/domains/${domainId}/context-files?status=active`, {}, RAG_API_BASE);
       state.contextFiles = Array.isArray(contextData) ? contextData : (contextData.context_files || []);
       renderDomains();
       renderSelectedDomainSummary();
@@ -712,15 +720,18 @@
       await selectDomain(state.selectedDomain.domain_id);
     }
 
-    async function pollResult(taskId, attempts = 12) {
+    async function pollResult(taskId, attempts = 200) {
       for (let i = 0; i < attempts; i += 1) {
         await new Promise(resolve => setTimeout(resolve, 1500));
-        const taskResultResponse = await api(`/api/tasks/${taskId}/result`);
-        const result = taskResultResponse.result || taskResultResponse;
-        if (result) {
-          state.lastResult = result;
+        const response = await api(`/api/tasks/${taskId}/result`);
+        if (response.result) {
+          state.lastResult = response.result;
           renderResult();
-          setStatus(`Task ${taskId} completed.`);
+          setStatus(`Task ${taskId} ${response.state}${response.result.fallback ? ' with a fallback artifact' : ''}.`);
+          return;
+        }
+        if (response.state === 'failed') {
+          setStatus(`Task ${taskId} failed.`);
           return;
         }
         setStatus(`Waiting for result of ${taskId}...`);

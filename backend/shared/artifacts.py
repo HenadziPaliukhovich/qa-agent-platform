@@ -14,11 +14,23 @@ class CoverageInfo(BaseModel):
     priority: str = "medium"
 
 
+class UsedContextItem(BaseModel):
+    context_file_id: str = ""
+    title: str = ""
+    chunk_id: str = ""
+    chunk_index: int = 0
+    preview: str = ""
+
+
 class BaseArtifact(BaseModel):
     schema_version: str = "1.0"
     artifact_type: str
     summary: str = ""
     generated_by: GeneratedBy = Field(default_factory=GeneratedBy)
+    fallback: bool = False
+    fallback_reason: str = ""
+    domain_id: str = ""
+    used_context: List[UsedContextItem] = Field(default_factory=list)
 
 
 class SourceContext(BaseModel):

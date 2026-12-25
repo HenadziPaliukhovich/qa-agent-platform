@@ -20,8 +20,8 @@ if not TASK_ID and len(sys.argv) > 1:
     TASK_ID = sys.argv[1]
 
 if not TASK_ID:
-    print("Usage: TASK_ID=<task_id> python3 .scripts/validate-result.py", file=sys.stderr)
-    print("   or: python3 .scripts/validate-result.py <task_id>", file=sys.stderr)
+    print("Usage: TASK_ID=<task_id> python3 scripts/validate-result.py", file=sys.stderr)
+    print("   or: python3 scripts/validate-result.py <task_id>", file=sys.stderr)
     sys.exit(2)
 
 url = f"{BASE_URL}/api/tasks/{TASK_ID}/result"

@@ -66,13 +66,16 @@ def extract_requirements_under_test(event: dict) -> list[str]:
 
 
 def build_requirements_analysis_prompt(input_data: dict, llm_context: dict) -> str:
-    title = _normalize_text(str(input_data.get("title", "")))
+    title = _normalize_text(str(input_data.get("title") or input_data.get("story_title") or ""))
     requirement_text = _normalize_text(
         str(
             input_data.get("requirement_text")
             or input_data.get("requirements")
             or input_data.get("text")
             or input_data.get("summary")
+            or input_data.get("story")
+            or input_data.get("story_description")
+            or input_data.get("description")
             or ""
         )
     )
@@ -80,7 +83,10 @@ def build_requirements_analysis_prompt(input_data: dict, llm_context: dict) -> s
     domain_name = _normalize_text(str(input_data.get("domain_name", "")))
     domain_summary = _normalize_text(str(input_data.get("domain_summary", "")))
     domain_risk_focus = input_data.get("domain_risk_focus", [])
-    knowledge_context = llm_context.get("knowledge_context", []) if isinstance(llm_context, dict) else []
+    knowledge_context = [
+        *(input_data.get("domain_context") or []),
+        *(llm_context.get("knowledge_context") or []),
+    ]
 
     ac_block = "\n".join(
         f"- {_normalize_text(item)}"
@@ -95,15 +101,14 @@ def build_requirements_analysis_prompt(input_data: dict, llm_context: dict) -> s
     ) or "- None provided"
 
     context_parts: list[str] = []
-    if isinstance(knowledge_context, list):
-        for item in knowledge_context:
-            if not isinstance(item, dict):
-                continue
-            content = _normalize_text(str(item.get("content", "")))
-            if not content:
-                continue
-            context_title = _normalize_text(str(item.get("title", ""))) or "Untitled context"
-            context_parts.append(f"Context title: {context_title}\nContext content:\n{content}")
+    for item in knowledge_context:
+        if not isinstance(item, dict):
+            continue
+        content = _normalize_text(str(item.get("content", "")))
+        if not content:
+            continue
+        context_title = _normalize_text(str(item.get("title", ""))) or "Untitled context"
+        context_parts.append(f"Context title: {context_title}\nContext content:\n{content}")
     context_block = "\n\n".join(context_parts) or "No additional domain context provided."
 
     return f'''You are a senior QA analyst.
@@ -339,7 +344,7 @@ def build_test_report_artifact(event: dict, llm_output: dict, provider: str, mod
         pass_fail_blocked=llm_output.get("pass_fail_blocked", {}) if isinstance(llm_output.get("pass_fail_blocked", {}), dict) else {},
         key_defects=_normalize_text_list(llm_output.get("key_defects", [])),
         blockers=_normalize_text_list(llm_output.get("blockers", [])),
-        risks=_normalize_text_list(llm_output.get("risks", [])),
+        risks=_normalize_risk_strings(llm_output.get("risks", [])),
         quality_assessment=_normalize_text(llm_output.get("quality_assessment", "")),
         recommendation=_normalize_text(llm_output.get("recommendation", "")),
         signoff_status=_normalize_text(llm_output.get("signoff_status", "")) or "pending",

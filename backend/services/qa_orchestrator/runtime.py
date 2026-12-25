@@ -8,6 +8,15 @@ from kafka import KafkaConsumer, KafkaProducer
 
 logger = logging.getLogger("qa-orchestrator")
 
+CONSUMER_RETRY_SECONDS = 5
+
+
+def _decode_event(value: bytes | None):
+    try:
+        return json.loads(value.decode("utf-8")) if value else None
+    except ValueError:
+        return None
+
 
 class OrchestratorRuntime:
     def __init__(
@@ -73,32 +82,55 @@ class OrchestratorRuntime:
             except Exception as exc:
                 logger.exception("Failed to publish Kafka status event for %s: %s", task_id, exc)
 
-    def consume_loop(self):
-        logger.info("Starting Kafka consumer loop")
-
-        consumer = KafkaConsumer(
+    def create_consumer(self) -> KafkaConsumer:
+        return KafkaConsumer(
             self.task_created_topic,
             bootstrap_servers=self.kafka_bootstrap_servers,
             auto_offset_reset="earliest",
             enable_auto_commit=True,
             group_id=self.consumer_group,
-            value_deserializer=lambda m: json.loads(m.decode("utf-8")),
+            value_deserializer=_decode_event,
             key_deserializer=lambda m: m.decode("utf-8") if m else None,
             consumer_timeout_ms=1000,
             api_version_auto_timeout_ms=5000,
+            # One LLM task can take minutes, so do not batch several into one poll interval.
+            max_poll_records=1,
+            max_poll_interval_ms=900000,
         )
 
-        try:
-            while not self.stop_event.is_set():
-                for message in consumer:
-                    if self.stop_event.is_set():
-                        break
-                    event = message.value
-                    logger.info("Received task event: %s", event)
+    def consume_loop(self):
+        logger.info("Starting Kafka consumer loop")
+
+        while not self.stop_event.is_set():
+            consumer = None
+            try:
+                consumer = self.create_consumer()
+                if self.producer is None:
+                    self.producer = self.create_producer()
+                self._consume(consumer)
+            except Exception as exc:
+                logger.exception("Kafka consumer failed, retrying in %ss: %s", CONSUMER_RETRY_SECONDS, exc)
+                self.stop_event.wait(CONSUMER_RETRY_SECONDS)
+            finally:
+                if consumer is not None:
+                    consumer.close()
+
+        logger.info("Kafka consumer loop stopped")
+
+    def _consume(self, consumer: KafkaConsumer) -> None:
+        while not self.stop_event.is_set():
+            for message in consumer:
+                if self.stop_event.is_set():
+                    break
+                event = message.value
+                logger.info("Received task event: %s", event)
+                if not isinstance(event, dict):
+                    logger.warning("Skipping malformed task event at offset %s", message.offset)
+                    continue
+                try:
                     self.process_task_event(event)
-        finally:
-            consumer.close()
-            logger.info("Kafka consumer loop stopped")
+                except Exception as exc:
+                    logger.exception("Unhandled error for task %s: %s", event.get("task_id"), exc)
 
     def startup(self):
         self.producer = self.create_producer()

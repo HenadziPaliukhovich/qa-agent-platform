@@ -134,7 +134,7 @@ def _enrich_requirements_analysis_artifact(artifact: dict, input_data: dict) -> 
 
 
 def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
-    raw_output = llm_response.get("output", {}) if isinstance(llm_response, dict) else {}
+    raw_output = llm_response.get("normalized_output", {}) if isinstance(llm_response, dict) else {}
     llm_output = normalize_llm_output(raw_output, event, llm_response)
     artifact = build_structured_result(event, llm_output)
 
@@ -151,7 +151,8 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
             llm_output["assumptions"] = artifact.get("assumptions", [])
             llm_output["questions_for_refinement"] = artifact.get("questions_for_refinement", [])
             llm_output["suggested_test_areas"] = artifact.get("suggested_test_areas", [])
-            llm_output["risks"] = artifact.get("risks", [])
+            # Artifact risks are already rendered as text, so keep the structured ones when there are any.
+            llm_output["risks"] = llm_output.get("risks") or artifact.get("risks", [])
             artifact = build_structured_result(event, llm_output)
 
     llm_context = llm_response.get("context") if isinstance(llm_response, dict) and isinstance(llm_response.get("context"), dict) else {}
@@ -159,11 +160,11 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
     requirements = input_data.get("requirements") if isinstance(input_data, dict) else []
     executed_tests = input_data.get("executed_tests") if isinstance(input_data, dict) else []
 
-    fallback_reason = None
+    fallback_reason = llm_response.get("fallback_reason") if isinstance(llm_response, dict) else None
     fallback_output = None
 
     if task_type == "test_case_generation" and isinstance(artifact, dict) and not artifact.get("test_cases"):
-        fallback_reason = "empty_test_cases"
+        fallback_reason = fallback_reason or "empty_test_cases"
         fallback_output = {
             "summary": llm_output.get("summary") or f"Fallback test cases for {title or 'Untitled task'}",
             "requirements_under_test": requirements if isinstance(requirements, list) else [],
@@ -218,7 +219,7 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
         }
 
     elif task_type == "requirements_analysis" and isinstance(artifact, dict) and not artifact.get("requirements_under_test"):
-        fallback_reason = "empty_requirements_under_test"
+        fallback_reason = fallback_reason or "empty_requirements_under_test"
         fallback_requirements = requirements if isinstance(requirements, list) and requirements else [
             title or "Requirement details were not provided.",
         ]
@@ -250,19 +251,19 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
         }
 
     elif task_type == "test_report" and isinstance(artifact, dict) and not artifact.get("summary"):
-        fallback_reason = "empty_summary"
+        fallback_reason = fallback_reason or "empty_summary"
         tested_scope = executed_tests if isinstance(executed_tests, list) else []
         fallback_output = {
             "summary": "Deterministic fallback smoke report was applied.",
             "tested_scope": tested_scope,
             "not_tested_scope": llm_output.get("not_tested_scope") or [],
             "pass_fail_blocked": llm_output.get("pass_fail_blocked") or {
-                "passed": len(tested_scope),
+                "passed": 0,
                 "failed": 0,
                 "blocked": 0,
             },
             "key_findings": llm_output.get("key_findings") or [
-                "Smoke scenarios executed through the QA agent pipeline.",
+                "Execution results were not analysed.",
             ],
             "key_defects": llm_output.get("key_defects") or [],
             "blockers": llm_output.get("blockers") or [],
@@ -270,8 +271,8 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
             "risks": llm_output.get("risks") or [
                 "Report content was sparse, deterministic fallback summary was applied.",
             ],
-            "quality_assessment": llm_output.get("quality_assessment") or "Basic smoke execution completed without reported blockers.",
-            "recommendation": llm_output.get("recommendation") or "Proceed with deeper regression and domain-specific validation.",
+            "quality_assessment": llm_output.get("quality_assessment") or "Not assessed: no model output was available.",
+            "recommendation": llm_output.get("recommendation") or "Review the execution results manually before sign-off.",
             "signoff_status": llm_output.get("signoff_status") or "pending",
             "debug_context": llm_context.get("debug_context", {}),
             "fallback": True,
@@ -280,11 +281,11 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
     if fallback_output is not None:
         llm_output = fallback_output
         artifact = build_structured_result(event, llm_output)
-        if isinstance(artifact, dict):
-            artifact.setdefault("processing_profile", {})
-            if isinstance(artifact["processing_profile"], dict):
-                artifact["processing_profile"]["fallback_applied"] = True
-                artifact["processing_profile"]["fallback_reason"] = fallback_reason
+
+    if fallback_reason and isinstance(artifact, dict):
+        artifact["fallback"] = True
+        artifact["fallback_reason"] = fallback_reason
+        artifact["generated_by"].update(provider="fallback", model_name="deterministic")
 
     return {
         "llm_response": llm_response,
