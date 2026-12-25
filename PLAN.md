@@ -3,7 +3,7 @@
 ## 0. Initial project state (2026-06-09)
 
 На момент старта планирования в корне репозитория присутствуют:
-- Системные и служебные файлы: `.DS_Store`, `.git`, `.gitignore`, `.commitlintrc.yml`, `.github`, `.run`, `.scripts`, `.venv`.
+- Системные и служебные файлы: `.DS_Store`, `.git`, `.gitignore`, `.commitlintrc.yml`, `.github`, `.run`, `.venv`.
 - Документация: `README.md`, `CONTRIBUTING.md`, каталог `docs/`.
 - Контейнеризация и оркестрация: `Dockerfile`, `docker-compose.yml`.
 - Кодовая база: директории `backend/`, `frontend/`, `infra/`, `scripts/`.

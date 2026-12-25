@@ -3,8 +3,8 @@ set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:8001}"
 MODE="${MODE:-balanced}"
-MODEL_PROVIDER="${MODEL_PROVIDER:-stub}"
-MODEL_NAME="${MODEL_NAME:-stub-default}"
+MODEL_PROVIDER="${MODEL_PROVIDER:-ollama}"
+MODEL_NAME="${MODEL_NAME:-llama3}"
 POLL_INTERVAL="${POLL_INTERVAL:-2}"
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-30}"
 TASK_TYPE="${1:-${TASK_TYPE:-test_plan}}"

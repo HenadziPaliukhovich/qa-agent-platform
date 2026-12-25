@@ -47,3 +47,7 @@ node_modules/
 
 # Run configs (PyCharm / IntelliJ)
 .run/
+
+# Local diagnostics
+.agent-proxy/
+smoke-task.log

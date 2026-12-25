@@ -54,6 +54,6 @@ A new compose service usually does not require any script change for logs, becau
 
 ## Repository conventions
 
-Generated proxy files live in `.agent-proxy/` and should be treated as temporary diagnostics artifacts rather than source files.[cite:111][cite:113] The script writes a timestamp and the originating command into every output file so results remain auditable during debugging sessions.[cite:111]
+Generated proxy files live in `.agent-proxy/` and should be treated as temporary diagnostics artifacts rather than source files.[cite:111][cite:113] The directory is ignored by git. The script writes a timestamp and the originating command into every output file so results remain auditable during debugging sessions.[cite:111]
 
 When debugging a new failure, prefer small, targeted captures first, such as one service log file and one PostgreSQL output file, before generating broad log dumps.[cite:111] This keeps the agent context cleaner and shortens the loop between reproduction and fix validation.[cite:111]
