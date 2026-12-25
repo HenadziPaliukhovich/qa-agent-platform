@@ -56,7 +56,9 @@ class DomainProfileUpsertRequest(BaseModel):
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 TASK_CREATED_TOPIC = "qa.agent.task.created"
-TASK_STATUS_TOPIC = "qa.agent.task.status"
+TASK_FAILED_TOPIC = "qa.agent.task.failed"
+TERMINAL_STATES = {"completed", "failed", "cancelled"}
+KAFKA_SEND_TIMEOUT_SECONDS = 10
 RESULT_SERVICE_URL = os.getenv("RESULT_SERVICE_URL", "http://127.0.0.1:8004")
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://qa:qa@127.0.0.1:5432/qa_agent")
 
@@ -83,10 +85,40 @@ def _create_producer() -> KafkaProducer | None:
             value_serializer=lambda v: json.dumps(v).encode("utf-8"),
             key_serializer=lambda v: v.encode("utf-8") if v else None,
             api_version=(2, 5, 0),
+            max_block_ms=KAFKA_SEND_TIMEOUT_SECONDS * 1000,
         )
     except Exception as e:
         print(f"[qa-task-api] Kafka producer is unavailable: {e}")
         return None
+
+
+def _publish_task(task_id: str, event: dict) -> str | None:
+    """Send the task to Kafka. Returns an error message when the task was not queued."""
+    global producer
+
+    if producer is None:
+        producer = _create_producer()
+    if producer is None:
+        return "Kafka producer is unavailable"
+
+    try:
+        producer.send(TASK_CREATED_TOPIC, key=task_id, value=event).get(timeout=KAFKA_SEND_TIMEOUT_SECONDS)
+    except Exception as e:
+        print(f"[qa-task-api] Kafka send failed: {e}")
+        return f"Kafka send failed: {e}"
+    return None
+
+
+def _mark_task_failed(task_id: str, error: str) -> None:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "update tasks set state = 'failed', updated_at = now() where task_id = %s and state = 'created'",
+                (task_id,),
+            )
+            if cur.rowcount:
+                _append_event(cur, task_id, TASK_FAILED_TOPIC, {"task_id": task_id, "state": "failed", "error": error})
+        conn.commit()
 
 
 def _append_event(cur, task_id: str, event_type: str, payload: dict) -> None:
@@ -327,8 +359,6 @@ def health():
 
 @app.post("/api/tasks")
 def create_task(req: TaskCreateRequest):
-    global producer
-
     if req.task_type not in ALLOWED_TASK_TYPES:
         raise HTTPException(
             status_code=400,
@@ -337,9 +367,6 @@ def create_task(req: TaskCreateRequest):
                 "supported_task_types": sorted(ALLOWED_TASK_TYPES),
             },
         )
-
-    if producer is None:
-        producer = _create_producer()
 
     task_id = f"task-{uuid4().hex[:12]}"
     effective_domain_id = _get_effective_domain_id(req)
@@ -393,12 +420,19 @@ def create_task(req: TaskCreateRequest):
             _append_event(cur, task_id, TASK_CREATED_TOPIC, event)
         conn.commit()
 
-    if producer is not None:
-        try:
-            producer.send(TASK_CREATED_TOPIC, key=task_id, value=event)
-            producer.flush()
-        except Exception as e:
-            print(f"[qa-task-api] Kafka send failed: {e}")
+    publish_error = _publish_task(task_id, event)
+    if publish_error:
+        _mark_task_failed(task_id, publish_error)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": {
+                    "code": "task_queue_unavailable",
+                    "message": "Task was saved but could not be queued",
+                    "details": {"task_id": task_id, "state": "failed"},
+                }
+            },
+        )
 
     return {
         "task_id": task_id,
@@ -421,19 +455,21 @@ def list_tasks(limit: int = 20):
             cur.execute(
                 """
                 select
-                    task_id,
-                    project_id,
-                    domain_id,
-                    task_type,
-                    state,
-                    approval_required,
-                    context_scope,
-                    selected_context_ids,
-                    input_json,
-                    created_at,
-                    updated_at
-                from tasks
-                order by created_at desc
+                    t.task_id,
+                    t.project_id,
+                    t.domain_id,
+                    t.task_type,
+                    t.state,
+                    t.approval_required,
+                    t.context_scope,
+                    t.selected_context_ids,
+                    t.input_json,
+                    t.created_at,
+                    t.updated_at,
+                    r.content_json
+                from tasks t
+                left join results r on r.result_id = t.result_ref
+                order by t.created_at desc
                 limit %s
                 """,
                 (safe_limit,),
@@ -444,7 +480,6 @@ def list_tasks(limit: int = 20):
     for row in rows:
         selected_context_ids = _safe_json_load(row[7]) or []
         input_json = _safe_json_load(row[8]) or {}
-        result = _fetch_result(row[0])
 
         tasks.append(
             {
@@ -459,7 +494,7 @@ def list_tasks(limit: int = 20):
                 "input": input_json,
                 "created_at": row[9].isoformat() if row[9] else None,
                 "updated_at": row[10].isoformat() if row[10] else None,
-                "result": result,
+                "result": _safe_json_load(row[11]),
             }
         )
 
@@ -536,12 +571,22 @@ def get_task_result(task_id: str):
 
 @app.get("/api/tasks/{task_id}/events")
 def stream_task_events(task_id: str):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("select 1 from tasks where task_id = %s", (task_id,))
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Task not found")
+
     def event_generator():
         last_seen_created_at = None
 
         while True:
             with get_conn() as conn:
                 with conn.cursor() as cur:
+                    # Read the state before the events: a terminal state is stored together with its event.
+                    cur.execute("select state from tasks where task_id = %s", (task_id,))
+                    state_row = cur.fetchone()
+
                     if last_seen_created_at is None:
                         cur.execute(
                             """
@@ -574,9 +619,13 @@ def stream_task_events(task_id: str):
                     "data": json.dumps(parsed_payload),
                 }
 
+            if not state_row or state_row[0] in TERMINAL_STATES:
+                return
+
             time.sleep(1)
 
     return EventSourceResponse(event_generator())
+
 
 @app.post("/api/domains")
 def create_domain(req: DomainCreateRequest):
