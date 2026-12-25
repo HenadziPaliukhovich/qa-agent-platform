@@ -26,6 +26,7 @@ def extract_json_from_text(text: Any) -> Any:
     - Already-parsed dict/list passthrough
     - Plain JSON string
     - ```json ... ``` fenced blocks
+    - A JSON object surrounded by other text
     - Partial JSON (auto-closes unclosed braces/brackets)
     """
     if isinstance(text, (dict, list)):
@@ -62,6 +63,12 @@ def extract_json_from_text(text: Any) -> Any:
         parsed = _try_load(candidate)
         if parsed is not None:
             return parsed
+
+        # Complete object followed by extra text
+        try:
+            return json.JSONDecoder().raw_decode(candidate)[0]
+        except json.JSONDecodeError:
+            pass
 
         # Auto-close unclosed brackets
         open_curly = candidate.count("{")
