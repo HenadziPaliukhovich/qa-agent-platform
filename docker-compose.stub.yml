@@ -1,0 +1,15 @@
+# Replaces Ollama with a deterministic stub, for CI and offline runs:
+#   docker compose -f docker-compose.yml -f docker-compose.stub.yml up -d --build
+services:
+  stub_ollama:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /app
+    command: python scripts/stub_ollama.py
+
+  qa_llm_gateway:
+    depends_on:
+      - stub_ollama
+    environment:
+      OLLAMA_URL: http://stub_ollama:11434

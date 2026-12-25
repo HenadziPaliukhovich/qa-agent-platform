@@ -183,6 +183,9 @@ def validate_quality(case: dict, result: dict) -> list[str]:
     if result.get("artifact_type") != "qa_requirement_analysis":
         errors.append(f"unexpected artifact_type: {result.get('artifact_type')}")
 
+    if result.get("fallback"):
+        errors.append(f"fallback artifact: {result.get('fallback_reason')}")
+
     summary = result.get("summary", "")
     if expectations.get("summary_required", False):
         if not isinstance(summary, str) or not summary.strip():

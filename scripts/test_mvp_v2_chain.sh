@@ -7,6 +7,9 @@ ORCH_BASE="${ORCH_BASE:-http://127.0.0.1:8002}"
 LLM_BASE="${LLM_BASE:-http://127.0.0.1:8003}"
 RESULT_BASE="${RESULT_BASE:-http://127.0.0.1:8004}"
 
+MODEL_PROVIDER="${MODEL_PROVIDER:-ollama}"
+MODEL_NAME="${MODEL_NAME:-llama3}"
+
 POLL_INTERVAL="${POLL_INTERVAL:-2}"
 POLL_TIMEOUT="${POLL_TIMEOUT:-90}"
 
@@ -57,8 +60,8 @@ create_task() {
   "mode": "balanced",
   "approval_mode": "auto",
   "input": $payload,
-  "model_provider": "stub",
-  "model_name": "stub-default"
+  "model_provider": "$MODEL_PROVIDER",
+  "model_name": "$MODEL_NAME"
 }
 EOF
 }
@@ -138,6 +141,9 @@ if artifact_type != expected_artifact:
     raise SystemExit(
         f"task {task_type}: expected artifact_type={expected_artifact}, got {artifact_type}"
     )
+
+if result.get("fallback"):
+    raise SystemExit(f"task {task_type}: fallback artifact, reason: {result.get('fallback_reason')}")
 
 summary = result.get("summary")
 if not isinstance(summary, str) or not summary.strip():
