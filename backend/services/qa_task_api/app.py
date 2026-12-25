@@ -1,16 +1,18 @@
 from uuid import uuid4
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Literal, Optional
 import json
 import os
 import time
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 from kafka import KafkaProducer
 from sse_starlette.sse import EventSourceResponse
 import psycopg
 import requests
+
+from backend.services.qa_task_api.export import result_to_markdown, test_cases_to_csv
 
 app = FastAPI(title="qa-task-api")
 
@@ -359,6 +361,10 @@ def health():
 
 @app.post("/api/tasks")
 def create_task(req: TaskCreateRequest):
+    return _submit_task(req)
+
+
+def _submit_task(req: TaskCreateRequest, retry_of: str | None = None) -> dict:
     if req.task_type not in ALLOWED_TASK_TYPES:
         raise HTTPException(
             status_code=400,
@@ -387,6 +393,8 @@ def create_task(req: TaskCreateRequest):
         "model_name": req.model_name,
         "state": "created",
     }
+    if retry_of:
+        event["retry_of"] = retry_of
 
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -437,6 +445,7 @@ def create_task(req: TaskCreateRequest):
     return {
         "task_id": task_id,
         "domain_id": effective_domain_id,
+        "retry_of": retry_of,
         "context_scope": req.context_scope,
         "selected_context_ids": req.selected_context_ids,
         "state": "created",
@@ -447,13 +456,42 @@ def create_task(req: TaskCreateRequest):
 
 
 @app.get("/api/tasks")
-def list_tasks(limit: int = 20):
+def list_tasks(
+    limit: int = 20,
+    offset: int = Query(default=0, ge=0),
+    task_type: Optional[str] = None,
+    state: Optional[str] = None,
+    domain_id: Optional[str] = None,
+    fallback: Optional[bool] = None,
+):
     safe_limit = min(max(limit, 1), 100)
+
+    filters = []
+    params: list[Any] = []
+    for column, value in (("t.task_type", task_type), ("t.state", state), ("t.domain_id", domain_id)):
+        if value:
+            filters.append(f"{column} = %s")
+            params.append(value)
+    if fallback is not None:
+        filters.append("coalesce((r.content_json->>'fallback')::boolean, false) = %s")
+        params.append(fallback)
+    where_sql = f"where {' and '.join(filters)}" if filters else ""
 
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
+                select count(*)
+                from tasks t
+                left join results r on r.result_id = t.result_ref
+                {where_sql}
+                """,
+                params,
+            )
+            total = cur.fetchone()[0]
+
+            cur.execute(
+                f"""
                 select
                     t.task_id,
                     t.project_id,
@@ -469,10 +507,11 @@ def list_tasks(limit: int = 20):
                     r.content_json
                 from tasks t
                 left join results r on r.result_id = t.result_ref
-                order by t.created_at desc
-                limit %s
+                {where_sql}
+                order by t.created_at desc, t.task_id
+                limit %s offset %s
                 """,
-                (safe_limit,),
+                [*params, safe_limit, offset],
             )
             rows = cur.fetchall()
 
@@ -498,7 +537,7 @@ def list_tasks(limit: int = 20):
             }
         )
 
-    return {"tasks": tasks}
+    return {"tasks": tasks, "total": total, "limit": safe_limit, "offset": offset}
 
 
 @app.get("/api/tasks/{task_id}")
@@ -567,6 +606,83 @@ def get_task_result(task_id: str):
         "state": state,
         "result": result,
     }
+
+
+def _get_stored_task_or_404(task_id: str) -> tuple[str, dict, dict | None]:
+    """Return the task state, the original request and the stored result."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                select t.state, t.input_json, r.content_json
+                from tasks t
+                left join results r on r.result_id = t.result_ref
+                where t.task_id = %s
+                """,
+                (task_id,),
+            )
+            row = cur.fetchone()
+
+    if not row:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return row[0], _safe_json_load(row[1]) or {}, _safe_json_load(row[2])
+
+
+@app.get("/api/tasks/{task_id}/export")
+def export_task_result(task_id: str, format: Literal["markdown", "csv"] = "markdown"):
+    state, _, result = _get_stored_task_or_404(task_id)
+    if state != "completed" or not result:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": {
+                    "code": "result_not_available",
+                    "message": "Only a completed task can be exported",
+                    "details": {"task_id": task_id, "state": state},
+                }
+            },
+        )
+
+    if format == "csv":
+        if not result.get("test_cases"):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": {
+                        "code": "csv_not_supported",
+                        "message": "CSV export needs a result with test cases",
+                        "details": {"artifact_type": result.get("artifact_type")},
+                    }
+                },
+            )
+        content, media_type, extension = test_cases_to_csv(result["test_cases"]), "text/csv", "csv"
+    else:
+        content, media_type, extension = result_to_markdown(task_id, result), "text/markdown", "md"
+
+    return Response(
+        content=content,
+        media_type=f"{media_type}; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{task_id}.{extension}"'},
+    )
+
+
+@app.post("/api/tasks/{task_id}/retry")
+def retry_task(task_id: str):
+    """Run a failed or fallback task again as a new task with the same request."""
+    state, request_payload, result = _get_stored_task_or_404(task_id)
+    is_fallback = state == "completed" and bool(result and result.get("fallback"))
+    if state != "failed" and not is_fallback:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": {
+                    "code": "task_not_retryable",
+                    "message": "Only failed tasks and tasks with a fallback result can be retried",
+                    "details": {"task_id": task_id, "state": state},
+                }
+            },
+        )
+    return _submit_task(TaskCreateRequest(**request_payload), retry_of=task_id)
 
 
 @app.get("/api/tasks/{task_id}/events")
