@@ -189,8 +189,11 @@ def normalize_text_list(items: Any) -> list[str]:
 
 
 def normalize_steps(raw_steps: Any) -> list[str]:
-    """Normalise test-case step list."""
-    return normalize_text_list(raw_steps)
+    """Normalise test-case step list. Repeated steps are kept: they are part of the scenario."""
+    if not isinstance(raw_steps, list):
+        return []
+    steps = (normalize_text(step).rstrip(".") for step in raw_steps)
+    return [step for step in steps if step]
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +286,8 @@ def normalize_risk_strings(items: Any) -> list[str]:
 def normalize_test_cases(raw_test_cases: Any) -> list[dict]:
     """Normalise a list of test case items into a consistent dict structure.
 
-    Each returned dict has: id, title, steps, expected_result.
+    Each returned dict has: id, title, steps, expected_result, and also
+    preconditions, priority and type when the item has valid values for them.
     Accepts items as dict or plain string.
     """
     if not isinstance(raw_test_cases, list):
@@ -307,12 +311,22 @@ def normalize_test_cases(raw_test_cases: Any) -> list[dict]:
             title = normalize_text(str(item.get("title", "")))
             if not title:
                 continue
-            normalized.append({
+            entry = {
                 "id": str(item.get("id", f"TC-{index:03d}")).strip() or f"TC-{index:03d}",
                 "title": title,
                 "steps": normalize_steps(item.get("steps", [])),
                 "expected_result": normalize_text(str(item.get("expected_result", ""))),
-            })
+            }
+            preconditions = normalize_text_list(item.get("preconditions"))
+            if preconditions:
+                entry["preconditions"] = preconditions
+            priority = str(item.get("priority") or "").strip().lower()
+            if priority in {"low", "medium", "high", "critical"}:
+                entry["priority"] = "high" if priority == "critical" else priority
+            case_type = normalize_text(item.get("type") or "")
+            if case_type:
+                entry["type"] = case_type
+            normalized.append(entry)
 
     return normalized
 

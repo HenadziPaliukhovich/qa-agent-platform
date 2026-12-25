@@ -27,3 +27,16 @@ def test_normalize_test_cases_skips_untitled_and_numbers_the_rest():
 def test_normalize_risk_strings():
     risks = [{"title": "Outage", "severity": "HIGH", "description": "No failover"}, "Plain"]
     assert normalize_risk_strings(risks) == ["Outage (high): No failover", "Plain (medium)"]
+
+
+def test_normalize_test_cases_keeps_optional_fields():
+    case = normalize_test_cases([{
+        "title": "Pay", "priority": "Critical", "type": "negative", "preconditions": ["Signed in."],
+        "steps": ["Click Pay", "Click Pay"],
+    }])[0]
+    assert (case["priority"], case["type"], case["preconditions"]) == ("high", "negative", ["Signed in"])
+    assert case["steps"] == ["Click Pay", "Click Pay"]
+
+
+def test_normalize_test_cases_ignores_invalid_priority():
+    assert "priority" not in normalize_test_cases([{"title": "Pay", "priority": "P1"}])[0]

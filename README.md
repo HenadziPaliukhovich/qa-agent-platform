@@ -37,6 +37,19 @@ When the gateway fails or the model returns nothing usable, the task still compl
 
 If a task cannot be queued in Kafka, `POST /api/tasks` returns HTTP 503 and the task is stored as `failed`.
 
+## Working with finished tasks
+
+The same actions are available in the console (`frontend/apps/qa-console/index.html`).
+
+| Request | Purpose |
+|---|---|
+| `GET /api/tasks` | List tasks, newest first. Filters: `task_type`, `state`, `domain_id`, `fallback=true` or `false`. Paging: `limit` (up to 100) and `offset`; the response contains `total`. |
+| `GET /api/tasks/{task_id}/export?format=markdown` | Download the result of a completed task as Markdown. |
+| `GET /api/tasks/{task_id}/export?format=csv` | Download generated test cases as CSV. |
+| `POST /api/tasks/{task_id}/retry` | Run a failed task, or one with a fallback result, again. This creates a new task with the same request; the response and the created event contain `retry_of`. |
+
+The CSV file is UTF-8 with one row per test case and the columns `ID`, `Title`, `Preconditions`, `Steps`, `Expected Result`, `Priority`, `Type`, `Tags`. Map these columns when you import the file into a test management system. Steps are numbered lines in one cell. A cell that a spreadsheet would run as a formula gets a leading apostrophe.
+
 ## Network access
 
 The services have no authentication, so the compose file publishes all ports on `127.0.0.1` only.

@@ -76,11 +76,13 @@ def test_unknown_domain(client, db):
 
 
 def test_list_tasks_reads_results_in_one_query(client, db, monkeypatch):
+    db.answer("select count(*)", [(7,)])
     monkeypatch.setattr(task_api, "_fetch_result", lambda task_id: pytest.fail("no HTTP call per task"))
     row = ("task-1", "p", None, "test_plan", "completed", False, "domain_default", [], {}, NOW, NOW, {"summary": "S"})
     db.answer("from tasks t", [row])
-    tasks = client.get("/api/tasks").json()["tasks"]
-    assert [(task["task_id"], task["result"]["summary"]) for task in tasks] == [("task-1", "S")]
+    body = client.get("/api/tasks").json()
+    assert [(task["task_id"], task["result"]["summary"]) for task in body["tasks"]] == [("task-1", "S")]
+    assert (body["total"], body["limit"], body["offset"]) == (7, 20, 0)
 
 
 @pytest.mark.parametrize("state", ["completed", "failed"])
@@ -101,3 +103,77 @@ def test_event_stream_ends_after_terminal_state(client, db, state):
 
 def test_event_stream_of_unknown_task(client):
     assert client.get("/api/tasks/missing/events").status_code == 404
+
+
+def test_list_tasks_filters_and_pages(client, db):
+    db.answer("select count(*)", [(0,)])
+    response = client.get("/api/tasks", params={
+        "task_type": "test_plan", "state": "completed", "domain_id": "d'1", "fallback": "true", "limit": 500, "offset": 40,
+    })
+    assert response.status_code == 200
+    count_params, page_params = db.executed("where t.task_type = %s and t.state = %s and t.domain_id = %s and coalesce")
+    assert count_params == ["test_plan", "completed", "d'1", True]
+    assert page_params == [*count_params, 100, 40]
+
+
+def test_list_tasks_rejects_negative_offset(client):
+    assert client.get("/api/tasks?offset=-1").status_code == 422
+
+
+BUNDLE = {"artifact_type": "qa_test_case_bundle", "summary": "S", "test_cases": [{"id": "TC-1", "title": "=Pay"}]}
+REQUEST = {"task_type": "test_plan", "domain_id": None, "input": {"title": "T"}, "model_name": "mistral"}
+
+
+def stored_task(db, state="completed", result=None):
+    db.answer("select t.state, t.input_json, r.content_json", [(state, REQUEST, result)])
+
+
+@pytest.mark.parametrize("query, content_type, extension, text", [
+    ("", "text/markdown", "md", "# QA test case bundle"),
+    ("?format=csv", "text/csv", "csv", '"TC-1","\'=Pay"'),
+])
+def test_export(client, db, query, content_type, extension, text):
+    stored_task(db, result=BUNDLE)
+    response = client.get(f"/api/tasks/task-1/export{query}")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith(content_type)
+    assert response.headers["content-disposition"] == f'attachment; filename="task-1.{extension}"'
+    assert text in response.text
+
+
+def test_csv_export_needs_test_cases(client, db):
+    stored_task(db, result={"artifact_type": "qa_test_plan"})
+    assert client.get("/api/tasks/task-1/export?format=csv").status_code == 400
+
+
+@pytest.mark.parametrize("state, result", [("running", None), ("failed", {"artifact_type": "qa_error"})])
+def test_export_of_unfinished_task(client, db, state, result):
+    stored_task(db, state, result)
+    assert client.get("/api/tasks/task-1/export").status_code == 409
+
+
+def test_export_of_unknown_task_or_format(client):
+    assert client.get("/api/tasks/missing/export").status_code == 404
+    assert client.get("/api/tasks/task-1/export?format=pdf").status_code == 422
+
+
+@pytest.mark.parametrize("state, result", [("failed", None), ("completed", {"fallback": True})])
+def test_retry_creates_a_new_task_with_the_same_request(client, db, state, result):
+    stored_task(db, state, result)
+    body = client.post("/api/tasks/task-1/retry").json()
+    assert body["retry_of"] == "task-1"
+    assert body["task_id"] != "task-1"
+    event = task_api.producer.sent[0][2]
+    assert (event["task_id"], event["retry_of"]) == (body["task_id"], "task-1")
+    assert (event["task_type"], event["model_name"], event["input"]) == ("test_plan", "mistral", {"title": "T"})
+
+
+@pytest.mark.parametrize("state, result", [("running", None), ("completed", {"fallback": False})])
+def test_retry_of_other_tasks_is_rejected(client, db, state, result):
+    stored_task(db, state, result)
+    assert client.post("/api/tasks/task-1/retry").status_code == 409
+    assert task_api.producer.sent == []
+
+
+def test_retry_of_unknown_task(client):
+    assert client.post("/api/tasks/missing/retry").status_code == 404

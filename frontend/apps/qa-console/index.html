@@ -245,6 +245,25 @@
 
     .item strong { display: block; }
 
+    .filters {
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    }
+
+    #task-list,
+    #task-pager {
+      margin-top: 16px;
+    }
+
+    button:disabled {
+      opacity: .5;
+      cursor: default;
+    }
+
+    a.download {
+      color: var(--accent);
+      font-weight: 700;
+    }
+
     .item-actions {
       display: flex;
       gap: 8px;
@@ -426,6 +445,7 @@
               <label>Task type
                 <select name="task_type">
                   <option value="requirements_analysis">requirements_analysis</option>
+                  <option value="test_case_generation">test_case_generation</option>
                 </select>
               </label>
               <label>Context scope
@@ -440,7 +460,7 @@
               <label>Requirement text
                 <textarea name="requirement_text" placeholder="Users can buy chips via card or app store billing. Failed payments should show retry guidance." required></textarea>
               </label>
-              <button type="submit">Run analysis</button>
+              <button type="submit">Run task</button>
             </form>
           </div>
         </article>
@@ -471,10 +491,57 @@
           </div>
           <div class="panel-body">
             <div class="list" id="result-view">
-              <div class="empty">Run a requirements analysis to see the explainable result.</div>
+              <div class="empty">Run a task or open one from the list to see the explainable result.</div>
             </div>
           </div>
         </article>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Tasks</h2>
+        </div>
+        <div class="panel-body">
+          <form id="task-filter-form" class="filters">
+            <label>Type
+              <select name="task_type">
+                <option value="">All</option>
+                <option>requirements_analysis</option>
+                <option>test_case_generation</option>
+                <option>manual_test_case_review</option>
+                <option>test_plan</option>
+                <option>test_report</option>
+                <option>release_readiness</option>
+              </select>
+            </label>
+            <label>State
+              <select name="state">
+                <option value="">All</option>
+                <option>created</option>
+                <option>running</option>
+                <option>completed</option>
+                <option>failed</option>
+              </select>
+            </label>
+            <label>Result
+              <select name="fallback">
+                <option value="">All</option>
+                <option value="false">From the model or none</option>
+                <option value="true">Fallback</option>
+              </select>
+            </label>
+            <label>Domain
+              <select name="domain_id"><option value="">All</option></select>
+            </label>
+          </form>
+          <div class="list" id="task-list"></div>
+          <div class="row" id="task-pager">
+            <button class="secondary" type="button" id="task-prev">Previous</button>
+            <span class="muted" id="task-page"></span>
+            <button class="secondary" type="button" id="task-next">Next</button>
+            <button class="secondary" type="button" id="task-refresh">Refresh</button>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -491,7 +558,10 @@
       editingContextId: null,
       lastTaskId: null,
       lastResult: null,
+      taskOffset: 0,
     };
+
+    const TASK_PAGE_SIZE = 10;
 
     const els = {
       status: document.getElementById('status'),
@@ -505,6 +575,12 @@
       taskForm: document.getElementById('task-form'),
       resultView: document.getElementById('result-view'),
       selectedDomainSummary: document.getElementById('selected-domain-summary'),
+      taskFilterForm: document.getElementById('task-filter-form'),
+      taskList: document.getElementById('task-list'),
+      taskPrev: document.getElementById('task-prev'),
+      taskNext: document.getElementById('task-next'),
+      taskPage: document.getElementById('task-page'),
+      taskRefresh: document.getElementById('task-refresh'),
     };
 
     function setStatus(message) {
@@ -649,7 +725,7 @@
     function renderResult() {
       const result = state.lastResult;
       if (!result) {
-        els.resultView.innerHTML = '<div class="empty">Run a requirements analysis to see the explainable result.</div>';
+        els.resultView.innerHTML = '<div class="empty">Run a task or open one from the list to see the explainable result.</div>';
         return;
       }
 
@@ -664,6 +740,12 @@
             <span class="muted">Domain: ${escapeHtml(result.domain_id || '—')}</span>
           </div>
           ${result.fallback ? `<div class="muted">The model gave no usable answer, this is a template: ${escapeHtml(result.fallback_reason || 'unknown reason')}</div>` : ''}
+          ${result.artifact_type === 'qa_error' ? '' : `
+            <div class="row">
+              ${downloadLink('markdown', 'Download Markdown')}
+              ${result.test_cases?.length ? downloadLink('csv', 'Download test cases (CSV)') : ''}
+            </div>
+          `}
         </div>
         <div class="item">
           <strong>Content JSON</strong>
@@ -682,6 +764,87 @@
       `;
     }
 
+    function downloadLink(format, label) {
+      const url = `${TASK_API_BASE}/api/tasks/${encodeURIComponent(state.lastTaskId)}/export?format=${format}`;
+      return `<a class="download" href="${escapeHtml(url)}" download>${escapeHtml(label)}</a>`;
+    }
+
+    function renderTaskDomainFilter() {
+      const select = els.taskFilterForm.domain_id;
+      const selected = select.value;
+      select.replaceChildren(new Option('All', ''), ...state.domains.map(domain => new Option(domain.name, domain.domain_id)));
+      select.value = selected;
+    }
+
+    async function loadTasks() {
+      const params = new URLSearchParams({ limit: TASK_PAGE_SIZE, offset: state.taskOffset });
+      new FormData(els.taskFilterForm).forEach((value, key) => value && params.set(key, value));
+      const data = await api(`/api/tasks?${params}`);
+      renderTasks(data.tasks);
+      const last = data.offset + data.tasks.length;
+      els.taskPage.textContent = data.tasks.length ? `${data.offset + 1}–${last} of ${data.total}` : `0 of ${data.total}`;
+      els.taskPrev.disabled = data.offset === 0;
+      els.taskNext.disabled = last >= data.total;
+    }
+
+    function renderTasks(tasks) {
+      els.taskList.innerHTML = tasks.length ? '' : '<div class="empty">No tasks match the filters.</div>';
+      tasks.forEach(task => {
+        const fallback = Boolean(task.result?.fallback);
+        const domain = state.domains.find(item => item.domain_id === task.domain_id);
+        const el = document.createElement('div');
+        el.className = 'item';
+        el.innerHTML = `
+          <div>
+            <strong>${escapeHtml(task.task_type)}</strong>
+            <div class="muted">${escapeHtml(task.task_id)} · ${escapeHtml(new Date(task.created_at).toLocaleString())} · ${escapeHtml(domain?.name || task.domain_id || 'no domain')}</div>
+          </div>
+          <div class="row">
+            <span class="badge">${escapeHtml(task.state)}</span>
+            ${fallback ? '<span class="badge warning">fallback</span>' : ''}
+          </div>
+          <div class="item-actions">
+            ${task.result ? '<button class="secondary" type="button" data-action="open">Open result</button>' : ''}
+            ${task.state === 'failed' || fallback ? '<button class="secondary" type="button" data-action="retry">Retry</button>' : ''}
+          </div>
+        `;
+        el.querySelector('[data-action="open"]')?.addEventListener('click', () => {
+          state.lastTaskId = task.task_id;
+          state.lastResult = task.result;
+          renderResult();
+          els.resultView.scrollIntoView({ behavior: 'smooth' });
+        });
+        el.querySelector('[data-action="retry"]')?.addEventListener('click', event => {
+          event.target.disabled = true;
+          return withStatus(() => trackTask(api(`/api/tasks/${task.task_id}/retry`, { method: 'POST' })));
+        });
+        els.taskList.appendChild(el);
+      });
+    }
+
+    async function withStatus(action) {
+      try {
+        await action();
+      } catch (error) {
+        console.error(error);
+        setStatus(`Request failed: ${error.message}`);
+      }
+    }
+
+    async function trackTask(request) {
+      try {
+        const created = await request;
+        state.lastTaskId = created.task_id;
+        state.lastResult = null;
+        renderResult();
+        setStatus(`Task ${created.task_id} created.`);
+        await loadTasks();
+        await pollResult(created.task_id);
+      } finally {
+        await loadTasks();
+      }
+    }
+
     function escapeHtml(value) {
       return String(value)
         .replaceAll('&', '&amp;')
@@ -695,6 +858,7 @@
       const data = await api('/api/domains');
       state.domains = Array.isArray(data) ? data : (data.domains || []);
       renderDomains();
+      renderTaskDomainFilter();
       if (!state.selectedDomain && state.domains.length) {
         await selectDomain(state.domains[0].domain_id);
       }
@@ -848,16 +1012,26 @@
         model_provider: 'ollama',
         model_name: 'llama3',
       };
-      const created = await api('/api/tasks', {
+      await withStatus(() => trackTask(api('/api/tasks', {
         method: 'POST',
         body: JSON.stringify(payload),
-      });
-      state.lastTaskId = created.task_id;
-      state.lastResult = null;
-      renderResult();
-      setStatus(`Task ${created.task_id} created.`);
-      await pollResult(created.task_id);
+      })));
     });
+
+    els.taskFilterForm.addEventListener('change', () => {
+      state.taskOffset = 0;
+      return withStatus(loadTasks);
+    });
+    els.taskFilterForm.addEventListener('submit', event => event.preventDefault());
+    els.taskPrev.addEventListener('click', () => {
+      state.taskOffset = Math.max(0, state.taskOffset - TASK_PAGE_SIZE);
+      return withStatus(loadTasks);
+    });
+    els.taskNext.addEventListener('click', () => {
+      state.taskOffset += TASK_PAGE_SIZE;
+      return withStatus(loadTasks);
+    });
+    els.taskRefresh.addEventListener('click', () => withStatus(loadTasks));
 
     (async function init() {
       try {
@@ -867,6 +1041,7 @@
         fillProfileForm();
         renderContextList();
         renderResult();
+        await loadTasks();
         setStatus('Ready.');
       } catch (error) {
         console.error(error);
