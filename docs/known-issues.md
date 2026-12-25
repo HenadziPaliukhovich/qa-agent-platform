@@ -6,6 +6,18 @@ This file tracks recurring bugs, root causes, fixes, and verification notes so t
 
 ## Issue Log
 
+### 2026-12-25 — every task completed with a fallback artifact
+
+- Status: fixed and runtime-verified with the stub model.
+- Area: `backend/services/qa_llm_gateway`, `backend/services/qa_orchestrator`
+- Symptom: tasks finished as `completed`, but always contained the deterministic template instead of a model answer.
+- Root cause 1: the gateway imported helpers that do not exist in `backend/shared/normalization.py`, so it did not start; `/generate` itself was a placeholder that returned 501.
+- Root cause 2: `handlers.py` read `output` from the gateway response, while the contract has `normalized_output`.
+- Root cause 3: `RAG_SERVICE_URL` in compose already contained the path that `clients.py` appends, so knowledge search always returned 404.
+- Root cause 4: the artifact schemas dropped `fallback`, `domain_id`, and `used_context`, so the problem was not visible in results.
+- Fixes applied: the gateway calls Ollama again; the artifact and the completed event carry `fallback` and `fallback_reason`; the smoke scripts fail on fallback artifacts.
+- How to verify: `python -m pytest` and `scripts/test_mvp_v2_chain.sh` against the stack from `docker-compose.stub.yml`.
+
 ### 2026-06-09 — requirements_analysis enrichment fields lost
 
 - Status: fixed and runtime-verified.
