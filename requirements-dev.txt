@@ -1,0 +1,4 @@
+-r backend/services/requirements.txt
+httpx==0.29.0
+pyflakes==4.1.0
+pytest==9.2.0
