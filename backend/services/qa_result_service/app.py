@@ -96,6 +96,8 @@ def store_result(payload: ResultPayload):
                             "state": payload.state,
                             "result_id": result_id,
                             "error": payload.error,
+                            "fallback": content["fallback"],
+                            "fallback_reason": content["fallback_reason"],
                         }
                     ),
                 ),

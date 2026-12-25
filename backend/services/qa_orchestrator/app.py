@@ -45,12 +45,15 @@ def process_task_event(event: dict) -> None:
         artifact = result.get("artifact", {}) if isinstance(result, dict) else {}
         persist_result(task_id, artifact)
 
+        fallback = bool(artifact.get("fallback"))
         runtime.publish_status(
             task_id,
             "completed",
             TASK_COMPLETED_TOPIC,
             {
-                "message": "Task completed successfully",
+                "message": "Task completed with a fallback artifact" if fallback else "Task completed successfully",
+                "fallback": fallback,
+                "fallback_reason": artifact.get("fallback_reason", ""),
                 "artifact_type": artifact.get("artifact_type"),
                 "task_type": task_type,
             },

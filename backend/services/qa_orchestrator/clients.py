@@ -12,6 +12,7 @@ logger = logging.getLogger("qa-orchestrator")
 
 LLM_GATEWAY_URL = os.getenv("LLM_GATEWAY_URL", "http://127.0.0.1:8003")
 RESULT_SERVICE_URL = os.getenv("RESULT_SERVICE_URL", "http://127.0.0.1:8004")
+LLM_GATEWAY_TIMEOUT_SECONDS = float(os.getenv("LLM_GATEWAY_TIMEOUT_SECONDS", "270"))
 RAG_SERVICE_URL = os.getenv("RAG_SERVICE_URL", "http://127.0.0.1:8005")
 
 
@@ -129,6 +130,19 @@ def _build_fallback_artifact(task_type: str, input_data: dict[str, Any], llm_con
     }
 
 
+def _describe_gateway_error(exc: Exception) -> str:
+    response = getattr(exc, "response", None)
+    if response is None:
+        return str(exc)[:300]
+    try:
+        detail = response.json().get("detail")
+    except Exception:
+        detail = response.text
+    if isinstance(detail, dict):
+        detail = json.dumps(detail)
+    return f"HTTP {response.status_code}: {detail}"[:300]
+
+
 def call_llm_gateway(event: dict) -> dict:
     input_data = get_effective_input_data(event)
     task_type = event.get("task_type", "test_case_generation")
@@ -177,21 +191,23 @@ def call_llm_gateway(event: dict) -> dict:
                 "task_id": event.get("task_id"),
                 "task_type": task_type,
                 "context": llm_context,
-                "provider": event.get("model_provider", "stub"),
-                "model_name": event.get("model_name", "stub-default"),
+                "provider": event.get("model_provider"),
+                "model_name": event.get("model_name"),
             },
-            timeout=120,
+            timeout=LLM_GATEWAY_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
         return response.json()
     except Exception as exc:
-        logger.warning("LLM gateway unavailable for task %s: %s", event.get("task_id"), exc)
+        reason = _describe_gateway_error(exc)
+        logger.warning("LLM gateway call failed for task %s: %s", event.get("task_id"), reason)
         return {
             "raw_output": {
                 "fallback": True,
                 "task_type": task_type,
-                "message": "LLM gateway unavailable, produced deterministic fallback artifact.",
+                "message": "LLM gateway call failed, produced deterministic fallback artifact.",
             },
+            "fallback_reason": f"llm_gateway_error: {reason}",
             "normalized_output": _build_fallback_artifact(task_type, input_data, llm_context),
         }
 
