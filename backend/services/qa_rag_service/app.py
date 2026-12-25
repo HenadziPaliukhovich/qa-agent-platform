@@ -488,9 +488,9 @@ def list_domain_context_files(domain_id: str, status: Optional[str] = None, q: O
                 from domain_context_files f
                 left join domain_context_chunks c on c.context_file_id = f.context_file_id
                 where f.domain_id = %s
-                  and (%s is null or f.status = %s)
+                  and (%s::text is null or f.status = %s)
                   and (
-                    %s is null
+                    %s::text is null
                     or f.title ilike %s
                     or coalesce(f.file_name, '') ilike %s
                     or coalesce(f.raw_content, '') ilike %s
