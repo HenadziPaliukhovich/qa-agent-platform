@@ -48,6 +48,9 @@ def build_answer(prompt: str) -> dict:
                 "title": "Stub case: invalid input",
                 "steps": ["Open the feature", "Submit invalid data"],
                 "expected_result": "A validation message is shown",
+                "preconditions": ["User is signed in"],
+                "priority": "high",
+                "type": "negative",
             },
         ],
     }
