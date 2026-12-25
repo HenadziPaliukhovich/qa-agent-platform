@@ -60,7 +60,10 @@ apply_file() {
     -c "insert into schema_migrations(version) values ('$version');"
 }
 
-find "$MIGRATIONS_DIR" -maxdepth 2 -type f -name '*.sql' | sort | while IFS= read -r file; do
+# Base tables first: the other migrations extend them.
+apply_file "$MIGRATIONS_DIR/init.sql"
+
+find "$MIGRATIONS_DIR" -maxdepth 2 -type f -name '*.sql' ! -name init.sql | sort | while IFS= read -r file; do
   apply_file "$file"
 done
 
