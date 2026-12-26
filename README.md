@@ -50,10 +50,12 @@ Without `docker-compose.ollama.yml` the stack uses Ollama on your computer. `./s
 **Another model:** larger models give better answers. Every installed model can be chosen in the console. To change the default one:
 
 ```bash
-OLLAMA_MODEL=qwen2.5:7b docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d
+OLLAMA_MODEL=qwen2.5:3b docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d
 ```
 
-The answer of a small model is a draft: check it before you use it.
+The answer of a small model is a draft: check it before you use it. For requirements in Russian, `qwen2.5:3b` wrote cleaner text than the default model in our runs; its license does not allow commercial use.
+
+If the model does not appear, see `docker compose -f docker-compose.yml -f docker-compose.ollama.yml logs ollama_pull`.
 
 ### Settings
 
