@@ -113,19 +113,13 @@
       overflow: auto;
     }
 
-    .toolbar,
-    .grid-2,
-    .grid-3 {
+    .grid-2 {
       display: grid;
       gap: 16px;
     }
 
     .grid-2 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .grid-3 {
-      grid-template-columns: 1.1fr 1.1fr .8fr;
       align-items: start;
     }
 
@@ -304,8 +298,7 @@
 
     @media (max-width: 1100px) {
       .layout,
-      .grid-2,
-      .grid-3 {
+      .grid-2 {
         grid-template-columns: 1fr;
       }
       .sidebar {
@@ -313,6 +306,53 @@
         border-bottom: 1px solid var(--border);
       }
     }
+
+    [hidden] { display: none !important; }
+
+    .content { align-content: start; }
+
+    .status.warning {
+      border-color: rgba(245,158,11,.4);
+      background: rgba(245,158,11,.08);
+      color: var(--text);
+    }
+
+    .status code {
+      display: block;
+      margin-top: 6px;
+      color: var(--accent);
+      user-select: all;
+    }
+
+    .status.error {
+      border-color: var(--danger);
+      color: var(--text);
+    }
+
+    label.check {
+      grid-template-columns: auto 1fr;
+      align-items: center;
+      color: var(--text);
+    }
+
+    label.check input { width: auto; }
+
+    .numbers {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .item h4 { margin: 0; }
+
+    .item ul,
+    .item ol {
+      margin: 0;
+      padding-left: 20px;
+      line-height: 1.5;
+    }
+
+    summary { cursor: pointer; }
   </style>
 </head>
 <body>
@@ -320,8 +360,16 @@
     <aside class="sidebar">
       <div class="brand">
         <h1>QA Agent Console</h1>
-        <p>Domain-first thin slice for context-aware QA analysis.</p>
+        <p>Pick a domain, describe the task, and a local model answers with your domain knowledge.</p>
       </div>
+
+      <section class="panel domains-panel">
+        <div class="domains-panel-header">
+          <h3>Domains</h3>
+          <p class="muted">A domain is a product area with its own knowledge.</p>
+        </div>
+        <div class="domains-list" id="domains-list"></div>
+      </section>
 
       <section class="panel">
         <div class="panel-header">
@@ -330,172 +378,148 @@
         <div class="panel-body">
           <form id="domain-form">
             <label>Name
-              <input name="name" placeholder="Payments" required />
-            </label>
-            <label>Slug
-              <input name="slug" placeholder="payments" required />
+              <input name="name" placeholder="Payments" maxlength="255" required />
             </label>
             <label>Description
               <textarea name="description" placeholder="Core payments and purchase flows"></textarea>
             </label>
             <label>Tags
-              <input name="tags" placeholder="payments,billing,store" />
+              <input name="tags" placeholder="payments, billing, store" />
             </label>
             <button type="submit">Create domain</button>
           </form>
         </div>
       </section>
-
-      <section class="panel domains-panel">
-        <div class="domains-panel-header">
-          <h3>Domains</h3>
-          <p class="muted">Select a domain to manage profile, context, and tasks.</p>
-        </div>
-        <div class="domains-list" id="domains-list"></div>
-      </section>
     </aside>
 
     <main class="content">
-      <section class="status" id="status">Loading domains...</section>
+      <section class="status" id="model-status">Checking the model...</section>
+      <section class="status" id="status" role="status">Loading domains...</section>
 
-      <section class="grid-2">
-        <article class="panel">
+      <section class="empty" id="welcome" hidden>
+        Create a domain on the left to begin. Then add its knowledge (rules, limits, specifications) and run the first task.
+      </section>
+
+      <div class="content" id="workspace" style="padding: 0" hidden>
+        <section class="grid-2">
+          <article class="panel">
+            <div class="panel-header">
+              <h2>New task</h2>
+              <p class="muted" id="task-hint"></p>
+            </div>
+            <div class="panel-body">
+              <form id="task-form">
+                <label>Task type
+                  <select name="task_type"></select>
+                </label>
+                <div class="list" id="task-fields"></div>
+                <label>Knowledge for this task
+                  <select name="context_scope">
+                    <option value="domain_default">Find the best matches in the domain and shared documents</option>
+                    <option value="manual_selection">Use only the documents I select</option>
+                  </select>
+                </label>
+                <div class="list" id="context-choice" hidden></div>
+                <label>Model
+                  <select name="model_name"></select>
+                </label>
+                <button type="submit">Run task</button>
+              </form>
+            </div>
+          </article>
+
+          <article class="panel" id="result-panel">
+            <div class="panel-header">
+              <h2>Task result</h2>
+            </div>
+            <div class="panel-body">
+              <div class="list" id="result-view"></div>
+            </div>
+          </article>
+        </section>
+
+        <section class="grid-2">
+          <article class="panel">
+            <div class="panel-header">
+              <h2>Knowledge</h2>
+              <p class="muted">Documents that the model reads when they match the task.</p>
+            </div>
+            <div class="panel-body">
+              <div class="list" id="context-list"></div>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <h2 id="context-form-title">Add document</h2>
+            </div>
+            <div class="panel-body">
+              <form id="context-form">
+                <label>Load from a text file (optional)
+                  <input name="file" type="file" accept=".md,.txt,.json,.yaml,.yml,.csv,.feature,text/*" />
+                </label>
+                <label>Title
+                  <input name="title" placeholder="Payments requirements baseline" maxlength="500" required />
+                </label>
+                <label>Available to
+                  <select name="scope">
+                    <option value="domain">This domain</option>
+                    <option value="shared">All domains</option>
+                  </select>
+                </label>
+                <label>Tags
+                  <input name="tags" placeholder="requirements, payments" />
+                </label>
+                <label>Text
+                  <textarea name="raw_content" placeholder="The daily purchase limit is 500 EUR per player..." required></textarea>
+                </label>
+                <div class="row">
+                  <button type="submit">Save document</button>
+                  <button type="button" class="secondary" id="context-cancel" hidden>Cancel editing</button>
+                </div>
+              </form>
+            </div>
+          </article>
+        </section>
+
+        <section class="panel">
           <div class="panel-header">
-            <h2>Domain details</h2>
+            <h2>Domain settings</h2>
           </div>
-          <div class="panel-body">
+          <div class="panel-body grid-2">
             <form id="domain-edit-form">
               <label>Name
-                <input name="name" required />
+                <input name="name" maxlength="255" required />
               </label>
               <label>Slug
-                <input name="slug" required />
+                <input name="slug" maxlength="255" required />
               </label>
               <label>Description
                 <textarea name="description"></textarea>
               </label>
               <label>Tags
-                <input name="tags" placeholder="comma,separated,tags" />
+                <input name="tags" placeholder="comma, separated, tags" />
               </label>
               <div class="row">
                 <button type="submit">Save domain</button>
                 <button type="button" class="danger" id="archive-domain-btn">Archive domain</button>
               </div>
             </form>
-          </div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-header">
-            <h2>Domain profile</h2>
-          </div>
-          <div class="panel-body">
             <form id="profile-form">
               <label>Business scope
                 <textarea name="business_scope" placeholder="Purchase, currency packs, retries, payment confirmation"></textarea>
               </label>
-              <label>Prompt policy JSON
-                <textarea name="prompt_policy" placeholder='{"strict_grounding":true}'></textarea>
+              <label>Instructions for the model
+                <textarea name="instructions" placeholder="Always check iOS and Android separately. Use our term &quot;chips&quot;, not &quot;coins&quot;."></textarea>
               </label>
-              <label>Retrieval policy JSON
-                <textarea name="retrieval_policy" placeholder='{"default_scope":"domain_default","max_chunks":5}'></textarea>
-              </label>
-              <label>Supported artifacts
-                <input name="supported_artifacts" placeholder="requirements_analysis,test_cases" />
+              <label>Knowledge fragments per task (1-20)
+                <input name="max_chunks" type="number" min="1" max="20" placeholder="5" />
               </label>
               <button type="submit">Save profile</button>
             </form>
           </div>
-        </article>
-      </section>
-
-      <section class="grid-3">
-        <article class="panel">
-          <div class="panel-header">
-            <h2>Context files</h2>
-          </div>
-          <div class="panel-body">
-            <form id="context-form">
-              <label>Title
-                <input name="title" placeholder="Payments requirements baseline" required />
-              </label>
-              <label>File name
-                <input name="file_name" placeholder="payments-requirements-v1.md" />
-              </label>
-              <label>Content type
-                <input name="content_type" value="text/markdown" />
-              </label>
-              <label>Tags
-                <input name="tags" placeholder="requirements,payments" />
-              </label>
-              <label>Raw content
-                <textarea name="raw_content" placeholder="Users can buy chips via card or app store billing..." required></textarea>
-              </label>
-              <button type="submit">Save context file</button>
-            </form>
-          </div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-header">
-            <h2>Task run</h2>
-          </div>
-          <div class="panel-body">
-            <form id="task-form">
-              <label>Task type
-                <select name="task_type">
-                  <option value="requirements_analysis">requirements_analysis</option>
-                  <option value="test_case_generation">test_case_generation</option>
-                </select>
-              </label>
-              <label>Context scope
-                <select name="context_scope" id="context-scope-select">
-                  <option value="domain_default">domain_default</option>
-                  <option value="manual_selection">manual_selection</option>
-                </select>
-              </label>
-              <label>Selected context IDs (comma separated)
-                <input name="selected_context_ids" placeholder="ctx-123,ctx-456" />
-              </label>
-              <label>Requirement text
-                <textarea name="requirement_text" placeholder="Users can buy chips via card or app store billing. Failed payments should show retry guidance." required></textarea>
-              </label>
-              <button type="submit">Run task</button>
-            </form>
-          </div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-header">
-            <h2>Selected domain</h2>
-          </div>
-          <div class="panel-body" id="selected-domain-summary">
-            <div class="empty">Select or create a domain to begin.</div>
-          </div>
-        </article>
-      </section>
-
-      <section class="grid-2">
-        <article class="panel">
-          <div class="panel-header">
-            <h2>Context list</h2>
-          </div>
-          <div class="panel-body">
-            <div class="list" id="context-list"></div>
-          </div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-header">
-            <h2>Task result</h2>
-          </div>
-          <div class="panel-body">
-            <div class="list" id="result-view">
-              <div class="empty">Run a task or open one from the list to see the explainable result.</div>
-            </div>
-          </div>
-        </article>
-      </section>
+        </section>
+      </div>
 
       <section class="panel">
         <div class="panel-header">
@@ -504,15 +528,7 @@
         <div class="panel-body">
           <form id="task-filter-form" class="filters">
             <label>Type
-              <select name="task_type">
-                <option value="">All</option>
-                <option>requirements_analysis</option>
-                <option>test_case_generation</option>
-                <option>manual_test_case_review</option>
-                <option>test_plan</option>
-                <option>test_report</option>
-                <option>release_readiness</option>
-              </select>
+              <select name="task_type"><option value="">All</option></select>
             </label>
             <label>State
               <select name="state">
@@ -547,234 +563,726 @@
   </div>
 
   <script>
-    const TASK_API_BASE = window.TASK_API_BASE || 'http://127.0.0.1:8001';
-    const RAG_API_BASE = window.RAG_API_BASE || 'http://127.0.0.1:8005';
+    const TITLE = { name: 'title', label: 'Title', placeholder: 'Buy chip packs' };
+    const REQUIREMENT = {
+      name: 'requirement_text', label: 'Requirement', kind: 'text', required: true,
+      placeholder: 'Users can buy chips via card or app store billing. Failed payments should show retry guidance.',
+    };
+    const CRITERIA = { name: 'acceptance_criteria', label: 'Acceptance criteria, one per line', kind: 'lines' };
+    const NUMBERS = { name: 'observed_results', kind: 'numbers', parts: ['passed', 'failed', 'blocked'] };
+    const DEFECTS = {
+      name: 'open_defects', label: 'Open defects, one per line', kind: 'lines',
+      placeholder: 'BUG-17 high: chips are credited twice after a retry',
+    };
+    const NOTES = { name: 'notes', label: 'Notes', kind: 'text', placeholder: 'Anything else that matters' };
+
+    const TASK_TYPES = {
+      requirements_analysis: {
+        label: 'Requirements analysis',
+        hint: 'Finds unclear wording, gaps, risks and questions before development starts.',
+        fields: [TITLE, REQUIREMENT, CRITERIA],
+      },
+      test_case_generation: {
+        label: 'Test cases',
+        hint: 'Writes test cases with steps and expected results. They can be downloaded as CSV.',
+        fields: [
+          TITLE, REQUIREMENT, CRITERIA,
+          { name: 'coverage_gaps', label: 'Extra points to cover, one per line', kind: 'lines' },
+        ],
+      },
+      manual_test_case_review: {
+        label: 'Test case review',
+        hint: 'Reviews existing test cases: structure, clarity, duplicates and missing cases.',
+        fields: [
+          TITLE,
+          {
+            name: 'test_cases', label: 'Test cases to review', kind: 'text', required: true,
+            placeholder: 'TC-1 Pay by card\n1. Open the shop\n2. Pay\nExpected: chips are credited',
+          },
+          { ...REQUIREMENT, label: 'Requirement (optional)', required: false },
+        ],
+      },
+      test_plan: {
+        label: 'Test plan',
+        hint: 'Drafts a risk-based plan: scope, priorities, environments, entry and exit criteria.',
+        fields: [
+          TITLE,
+          { ...REQUIREMENT, label: 'What is being released' },
+          { name: 'platforms', label: 'Platforms', placeholder: 'iOS 17+, Android 13+, web' },
+          { name: 'constraints', label: 'People, dates and limits', kind: 'text', placeholder: '2 QA engineers, 5 working days' },
+        ],
+      },
+      test_report: {
+        label: 'Test report',
+        hint: 'Turns your results into a report for stakeholders. Your numbers are kept as entered.',
+        fields: [
+          TITLE,
+          { name: 'executed_scope', label: 'Tested areas, one per line', kind: 'lines', required: true },
+          { name: 'not_tested_scope', label: 'Not tested, one per line', kind: 'lines' },
+          NUMBERS, DEFECTS, NOTES,
+        ],
+      },
+      release_readiness: {
+        label: 'Release readiness',
+        hint: 'Recommends whether to release, with reasons and what to fix first.',
+        fields: [
+          TITLE,
+          { name: 'release_scope', label: 'What is in the release, one per line', kind: 'lines', required: true },
+          NUMBERS, DEFECTS, NOTES,
+        ],
+      },
+    };
+
+    const TASK_PAGE_SIZE = 10;
+    const POLL_INTERVAL_MS = 2000;
+    const MODEL_CHECK_INTERVAL_MS = 10000;
+    const ACTIVE_STATES = ['created', 'running'];
+    const HIDDEN_RESULT_FIELDS = [
+      'schema_version', 'artifact_type', 'summary', 'generated_by', 'fallback', 'fallback_reason',
+      'domain_id', 'used_context', 'test_cases', 'source_context',
+    ];
 
     const state = {
       domains: [],
       selectedDomain: null,
       profile: null,
-      contextFiles: [],
+      documents: [],
       editingContextId: null,
-      lastTaskId: null,
-      lastResult: null,
+      openTask: null,
       taskOffset: 0,
     };
 
-    const TASK_PAGE_SIZE = 10;
-
+    const byId = id => document.getElementById(id);
     const els = {
-      status: document.getElementById('status'),
-      domainsList: document.getElementById('domains-list'),
-      domainForm: document.getElementById('domain-form'),
-      domainEditForm: document.getElementById('domain-edit-form'),
-      archiveDomainBtn: document.getElementById('archive-domain-btn'),
-      profileForm: document.getElementById('profile-form'),
-      contextForm: document.getElementById('context-form'),
-      contextList: document.getElementById('context-list'),
-      taskForm: document.getElementById('task-form'),
-      resultView: document.getElementById('result-view'),
-      selectedDomainSummary: document.getElementById('selected-domain-summary'),
-      taskFilterForm: document.getElementById('task-filter-form'),
-      taskList: document.getElementById('task-list'),
-      taskPrev: document.getElementById('task-prev'),
-      taskNext: document.getElementById('task-next'),
-      taskPage: document.getElementById('task-page'),
-      taskRefresh: document.getElementById('task-refresh'),
+      modelStatus: byId('model-status'),
+      status: byId('status'),
+      welcome: byId('welcome'),
+      workspace: byId('workspace'),
+      domainsList: byId('domains-list'),
+      domainForm: byId('domain-form'),
+      domainEditForm: byId('domain-edit-form'),
+      archiveDomainBtn: byId('archive-domain-btn'),
+      profileForm: byId('profile-form'),
+      contextForm: byId('context-form'),
+      contextFormTitle: byId('context-form-title'),
+      contextCancel: byId('context-cancel'),
+      contextList: byId('context-list'),
+      contextChoice: byId('context-choice'),
+      taskForm: byId('task-form'),
+      taskFields: byId('task-fields'),
+      taskHint: byId('task-hint'),
+      resultPanel: byId('result-panel'),
+      resultView: byId('result-view'),
+      taskFilterForm: byId('task-filter-form'),
+      taskList: byId('task-list'),
+      taskPrev: byId('task-prev'),
+      taskNext: byId('task-next'),
+      taskPage: byId('task-page'),
+      taskRefresh: byId('task-refresh'),
     };
 
-    function setStatus(message) {
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+    }
+
+    function setStatus(message, isError = false) {
       els.status.textContent = message;
+      els.status.classList.toggle('error', isError);
     }
 
-    function parseTags(value) {
-      return (value || '')
-        .split(',')
-        .map(item => item.trim())
-        .filter(Boolean);
+    const splitBy = (value, separator) => (value || '').split(separator).map(item => item.trim()).filter(Boolean);
+    const parseTags = value => splitBy(value, ',');
+    const fieldTitle = name => {
+      const text = name.replaceAll('_', ' ').replace(/^qa /, 'QA ');
+      return text[0].toUpperCase() + text.slice(1);
+    };
+    const taskLabel = type => TASK_TYPES[type]?.label || type;
+
+    function describeError(body, status) {
+      const detail = body?.detail ?? body;
+      if (typeof detail === 'string') return detail;
+      if (Array.isArray(detail)) return detail.map(item => `${(item.loc || []).at(-1)}: ${item.msg}`).join('; ');
+      return detail?.error?.message || detail?.error || `HTTP ${status}`;
     }
 
-    function parseJsonField(value, fallback) {
-      if (!value || !value.trim()) return fallback;
-      return JSON.parse(value);
-    }
-
-    async function api(path, options = {}, base = TASK_API_BASE) {
-      const response = await fetch(`${base}${path}`, {
-        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-        ...options,
+    async function api(path, method = 'GET', payload = undefined) {
+      const response = await fetch(path, {
+        method,
+        headers: payload === undefined ? {} : { 'Content-Type': 'application/json' },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || `HTTP ${response.status}`);
+        const body = await response.json().catch(() => null);
+        throw new Error(describeError(body, response.status));
       }
       return response.json();
     }
 
-    function renderDomains() {
-      els.domainsList.innerHTML = '';
-      if (!state.domains.length) {
-        els.domainsList.innerHTML = '<div class="empty">No domains yet.</div>';
-        return;
+    async function withStatus(action) {
+      try {
+        await action();
+      } catch (error) {
+        console.error(error);
+        setStatus(`Request failed: ${error.message}`, true);
       }
+    }
 
+    // Submit handler that reports errors and blocks a second click while the request runs.
+    function onSubmit(form, action) {
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = form.querySelector('button[type="submit"]');
+        button.disabled = true;
+        await withStatus(() => action(new FormData(form)));
+        button.disabled = false;
+      });
+    }
+
+    // --- Model ---------------------------------------------------------------
+
+    async function checkModel() {
+      let ready = false;
+      try {
+        const status = await api('/api/models');
+        renderModelStatus(status);
+        ready = status.models.length > 0;
+      } catch (error) {
+        showModelProblem(`The model status is unknown: ${error.message}`);
+      }
+      if (!ready) setTimeout(checkModel, MODEL_CHECK_INTERVAL_MS);
+    }
+
+    function showModelProblem(message, command = '') {
+      els.modelStatus.className = 'status warning';
+      els.modelStatus.innerHTML = escapeHtml(message) + (command ? `<code>${escapeHtml(command)}</code>` : '');
+    }
+
+    function renderModelStatus(status) {
+      const { models, default_model: defaultModel, default_model_installed: installed } = status;
+      const select = els.taskForm.model_name;
+      const selected = select.value;
+      const names = models.length ? models : [defaultModel];
+      select.replaceChildren(...names.map(name => new Option(name, name)));
+      select.value = names.includes(selected) ? selected : (installed ? defaultModel.replace(/:latest$/, '') : names[0]);
+
+      if (!status.reachable) {
+        showModelProblem(
+          `Ollama does not answer at ${status.ollama_url}, so tasks would return only a template. `
+          + 'Start Ollama on this computer, or start the stack together with Ollama:',
+          'docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d',
+        );
+      } else if (!models.length) {
+        showModelProblem(
+          `The model ${defaultModel} is not installed yet. If the stack was started with docker-compose.ollama.yml, `
+          + 'the download is running and this message disappears when it ends. Otherwise run:',
+          `ollama pull ${defaultModel}`,
+        );
+      } else {
+        els.modelStatus.className = 'status';
+        els.modelStatus.textContent = installed
+          ? `Model ready: ${defaultModel}`
+          : `Model ready: ${select.value}. The default model ${defaultModel} is not installed.`;
+      }
+    }
+
+    // --- Domains -------------------------------------------------------------
+
+    function renderDomains() {
+      els.domainsList.innerHTML = state.domains.length ? '' : '<div class="empty">No domains yet.</div>';
       state.domains.forEach(domain => {
         const button = document.createElement('button');
+        button.type = 'button';
         button.className = `domain-item ${state.selectedDomain?.domain_id === domain.domain_id ? 'active' : ''}`;
         button.innerHTML = `
           <strong>${escapeHtml(domain.name)}</strong>
-          <small>${escapeHtml(domain.slug)}</small>
-          <small>${escapeHtml(domain.status)} · ${escapeHtml(domain.context_files_count ?? 0)} context files</small>
+          <small>${escapeHtml(domain.status)} · documents: ${escapeHtml(domain.context_files_count ?? 0)}</small>
         `;
-        button.addEventListener('click', () => selectDomain(domain.domain_id));
+        button.addEventListener('click', () => withStatus(async () => {
+          await selectDomain(domain.domain_id);
+          setStatus(`Selected domain ${domain.name}.`);
+        }));
         els.domainsList.appendChild(button);
       });
-    }
 
-    function renderSelectedDomainSummary() {
-      if (!state.selectedDomain) {
-        els.selectedDomainSummary.innerHTML = '<div class="empty">Select or create a domain to begin.</div>';
-        return;
-      }
-      const d = state.selectedDomain;
-      els.selectedDomainSummary.innerHTML = `
-        <div class="list">
-          <div class="item">
-            <strong>${escapeHtml(d.name)}</strong>
-            <div class="muted">${escapeHtml(d.slug)}</div>
-            <div>${escapeHtml(d.description || 'No description yet.')}</div>
-            <div class="row">
-              <span class="badge">${escapeHtml(d.status)}</span>
-              <span class="muted">Tags: ${escapeHtml((d.tags || []).join(', ') || '—')}</span>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    function fillDomainForm() {
-      const form = els.domainEditForm;
-      const d = state.selectedDomain;
-      form.name.value = d?.name || '';
-      form.slug.value = d?.slug || '';
-      form.description.value = d?.description || '';
-      form.tags.value = (d?.tags || []).join(', ');
-    }
-
-    function fillProfileForm() {
-      const p = state.profile || {};
-      els.profileForm.business_scope.value = p.business_scope || '';
-      els.profileForm.prompt_policy.value = JSON.stringify(p.prompt_policy || {}, null, 2);
-      els.profileForm.retrieval_policy.value = JSON.stringify(p.retrieval_policy || {}, null, 2);
-      els.profileForm.supported_artifacts.value = (p.supported_artifacts || []).join(', ');
-    }
-
-    function fillContextForm(file = null) {
-      state.editingContextId = file?.context_file_id || null;
-      els.contextForm.title.value = file?.title || '';
-      els.contextForm.file_name.value = file?.file_name || '';
-      els.contextForm.content_type.value = file?.content_type || 'text/markdown';
-      els.contextForm.tags.value = (file?.tags || []).join(', ');
-      els.contextForm.raw_content.value = file?.raw_content || '';
-    }
-
-    function renderContextList() {
-      els.contextList.innerHTML = '';
-      if (!state.selectedDomain) {
-        els.contextList.innerHTML = '<div class="empty">Select a domain first.</div>';
-        return;
-      }
-      if (!state.contextFiles.length) {
-        els.contextList.innerHTML = '<div class="empty">No context files yet.</div>';
-        return;
-      }
-
-      state.contextFiles.forEach(file => {
-        const el = document.createElement('div');
-        el.className = 'item';
-        el.innerHTML = `
-          <div>
-            <strong>${escapeHtml(file.title)}</strong>
-            <div class="muted">${escapeHtml(file.context_file_id)}</div>
-          </div>
-          <div class="row">
-            <span class="badge">v${escapeHtml(file.version)}</span>
-            <span class="muted">chunks: ${escapeHtml(file.chunk_count ?? 0)}</span>
-            <span class="muted">${escapeHtml(file.file_name || 'no file name')}</span>
-          </div>
-          <div class="muted">Tags: ${escapeHtml((file.tags || []).join(', ') || '—')}</div>
-          <div class="item-actions">
-            <button class="secondary" type="button" data-action="edit">Edit</button>
-            <button class="danger" type="button" data-action="delete">Delete</button>
-          </div>
-        `;
-        el.querySelector('[data-action="edit"]').addEventListener('click', async () => {
-          const detailed = await api(`/api/domains/${state.selectedDomain.domain_id}/context-files/${file.context_file_id}`, {}, RAG_API_BASE);
-          fillContextForm(detailed);
-          setStatus(`Editing context file ${file.context_file_id}`);
-        });
-        el.querySelector('[data-action="delete"]').addEventListener('click', async () => {
-          await api(`/api/domains/${state.selectedDomain.domain_id}/context-files/${file.context_file_id}`, { method: 'DELETE' }, RAG_API_BASE);
-          setStatus(`Deleted context file ${file.context_file_id}`);
-          await refreshSelectedDomain();
-        });
-        els.contextList.appendChild(el);
-      });
-    }
-
-    function renderResult() {
-      const result = state.lastResult;
-      if (!result) {
-        els.resultView.innerHTML = '<div class="empty">Run a task or open one from the list to see the explainable result.</div>';
-        return;
-      }
-
-      const usedContext = result.used_context || [];
-      els.resultView.innerHTML = `
-        <div class="item">
-          <strong>Task</strong>
-          <div class="muted">${escapeHtml(state.lastTaskId || '—')}</div>
-          <div class="row">
-            <span class="badge">${escapeHtml(result.artifact_type || 'result')}</span>
-            ${result.fallback ? '<span class="badge warning">fallback</span>' : ''}
-            <span class="muted">Domain: ${escapeHtml(result.domain_id || '—')}</span>
-          </div>
-          ${result.fallback ? `<div class="muted">The model gave no usable answer, this is a template: ${escapeHtml(result.fallback_reason || 'unknown reason')}</div>` : ''}
-          ${result.artifact_type === 'qa_error' ? '' : `
-            <div class="row">
-              ${downloadLink('markdown', 'Download Markdown')}
-              ${result.test_cases?.length ? downloadLink('csv', 'Download test cases (CSV)') : ''}
-            </div>
-          `}
-        </div>
-        <div class="item">
-          <strong>Content JSON</strong>
-          <div class="code">${escapeHtml(JSON.stringify(result, null, 2))}</div>
-        </div>
-        <div class="item">
-          <strong>Used context</strong>
-          ${usedContext.length ? usedContext.map(item => `
-            <div class="item">
-              <strong>${escapeHtml(item.title || item.context_file_id || 'context')}</strong>
-              <div class="muted">${escapeHtml(item.context_file_id || '')} · chunk ${escapeHtml(String(item.chunk_index ?? '—'))}</div>
-              <div>${escapeHtml(item.preview || '')}</div>
-            </div>
-          `).join('') : '<div class="empty">No used context attached.</div>'}
-        </div>
-      `;
-    }
-
-    function downloadLink(format, label) {
-      const url = `${TASK_API_BASE}/api/tasks/${encodeURIComponent(state.lastTaskId)}/export?format=${format}`;
-      return `<a class="download" href="${escapeHtml(url)}" download>${escapeHtml(label)}</a>`;
-    }
-
-    function renderTaskDomainFilter() {
       const select = els.taskFilterForm.domain_id;
       const selected = select.value;
       select.replaceChildren(new Option('All', ''), ...state.domains.map(domain => new Option(domain.name, domain.domain_id)));
       select.value = selected;
     }
+
+    async function loadDomains() {
+      state.domains = (await api('/api/domains')).domains;
+      renderDomains();
+    }
+
+    async function selectDomain(domainId) {
+      const [domain, profile] = await Promise.all([
+        api(`/api/domains/${domainId}`),
+        api(`/api/domains/${domainId}/profile`),
+      ]);
+      const changed = state.selectedDomain?.domain_id !== domainId;
+      state.selectedDomain = domain;
+      state.profile = profile;
+      els.welcome.hidden = true;
+      els.workspace.hidden = false;
+      renderDomains();
+      fillDomainForms();
+      if (changed) fillContextForm();
+      await loadDocuments();
+    }
+
+    async function refreshSelectedDomain() {
+      await loadDomains();
+      await selectDomain(state.selectedDomain.domain_id);
+    }
+
+    function fillDomainForms() {
+      const domain = state.selectedDomain;
+      const archived = domain.status === 'archived';
+      const form = els.domainEditForm;
+      form.name.value = domain.name;
+      form.slug.value = domain.slug;
+      form.description.value = domain.description || '';
+      form.tags.value = domain.tags.join(', ');
+      els.archiveDomainBtn.textContent = archived ? 'Restore domain' : 'Archive domain';
+      els.archiveDomainBtn.className = archived ? 'secondary' : 'danger';
+      els.taskForm.querySelector('button[type="submit"]').disabled = archived;
+
+      const { profile } = state;
+      els.profileForm.business_scope.value = profile.business_scope || '';
+      els.profileForm.instructions.value = profile.prompt_policy.instructions || '';
+      els.profileForm.max_chunks.value = profile.retrieval_policy.max_chunks || '';
+    }
+
+    function makeSlug(name) {
+      const slug = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'domain';
+      const taken = new Set(state.domains.map(domain => domain.slug));
+      let result = slug;
+      for (let index = 2; taken.has(result); index += 1) result = `${slug}-${index}`;
+      return result;
+    }
+
+    function withPolicyValue(policy, key, value) {
+      const { [key]: _, ...rest } = policy;
+      return value ? { ...rest, [key]: value } : rest;
+    }
+
+    onSubmit(els.domainForm, async form => {
+      const created = await api('/api/domains', 'POST', {
+        name: form.get('name'),
+        slug: makeSlug(form.get('name')),
+        description: form.get('description') || null,
+        tags: parseTags(form.get('tags')),
+      });
+      els.domainForm.reset();
+      await loadDomains();
+      await selectDomain(created.domain_id);
+      setStatus(`Created domain ${created.name}. Next: add its knowledge, then run a task.`);
+    });
+
+    onSubmit(els.domainEditForm, async form => {
+      await api(`/api/domains/${state.selectedDomain.domain_id}`, 'PUT', {
+        name: form.get('name'),
+        slug: form.get('slug'),
+        description: form.get('description') || null,
+        tags: parseTags(form.get('tags')),
+      });
+      await refreshSelectedDomain();
+      setStatus('Domain saved.');
+    });
+
+    els.archiveDomainBtn.addEventListener('click', () => withStatus(async () => {
+      const action = state.selectedDomain.status === 'archived' ? 'unarchive' : 'archive';
+      await api(`/api/domains/${state.selectedDomain.domain_id}/${action}`, 'POST');
+      await refreshSelectedDomain();
+      setStatus(action === 'archive' ? 'Domain archived. It accepts no new tasks.' : 'Domain restored.');
+    }));
+
+    onSubmit(els.profileForm, async form => {
+      const { profile } = state;
+      await api(`/api/domains/${state.selectedDomain.domain_id}/profile`, 'PUT', {
+        ...profile,
+        business_scope: form.get('business_scope') || null,
+        prompt_policy: withPolicyValue(profile.prompt_policy, 'instructions', form.get('instructions').trim()),
+        retrieval_policy: withPolicyValue(profile.retrieval_policy, 'max_chunks', Number(form.get('max_chunks'))),
+      });
+      await refreshSelectedDomain();
+      setStatus('Profile saved.');
+    });
+
+    // --- Knowledge -----------------------------------------------------------
+
+    const contextFilesPath = () => `/api/domains/${state.selectedDomain.domain_id}/context-files`;
+
+    async function loadDocuments() {
+      const [own, shared] = await Promise.all([
+        api(`${contextFilesPath()}?status=active`),
+        api('/api/knowledge/documents'),
+      ]);
+      state.documents = [
+        ...own.context_files.map(file => ({ ...file, id: file.context_file_id, shared: false })),
+        ...shared.documents.map(file => ({ ...file, id: file.document_id, shared: true })),
+      ];
+      renderDocuments();
+      renderContextChoice();
+    }
+
+    function renderDocuments() {
+      els.contextList.innerHTML = state.documents.length ? '' : '<div class="empty">No documents yet. Without them the model knows only the task text.</div>';
+      state.documents.forEach(file => {
+        const el = document.createElement('div');
+        el.className = 'item';
+        el.innerHTML = `
+          <strong>${escapeHtml(file.title)}</strong>
+          <div class="row">
+            <span class="badge">${file.shared ? 'all domains' : `v${escapeHtml(file.version)}`}</span>
+            <span class="muted">Tags: ${escapeHtml(file.tags.join(', ') || '—')}</span>
+          </div>
+          <div class="item-actions">
+            <button class="secondary" type="button" data-action="open">${file.shared ? 'View' : 'Edit'}</button>
+            <button class="danger" type="button" data-action="delete">Delete</button>
+          </div>
+        `;
+        el.querySelector('[data-action="open"]').addEventListener('click', () => withStatus(() => openDocument(file, el)));
+        el.querySelector('[data-action="delete"]').addEventListener('click', () => withStatus(async () => {
+          if (!confirm(`Delete "${file.title}"?`)) return;
+          await api(file.shared ? `/api/knowledge/documents/${file.id}` : `${contextFilesPath()}/${file.id}`, 'DELETE');
+          if (state.editingContextId === file.id) fillContextForm();
+          await refreshSelectedDomain();
+          setStatus(`Deleted ${file.title}.`);
+        }));
+        els.contextList.appendChild(el);
+      });
+    }
+
+    async function openDocument(file, el) {
+      if (!file.shared) {
+        fillContextForm(await api(`${contextFilesPath()}/${file.id}`));
+        els.contextForm.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
+      const shown = el.querySelector('.code');
+      if (shown) {
+        shown.remove();
+        return;
+      }
+      const { document: detailed } = await api(`/api/knowledge/documents/${file.id}`);
+      el.insertAdjacentHTML('beforeend', `<div class="code">${escapeHtml(detailed.content)}</div>`);
+    }
+
+    function fillContextForm(file = null) {
+      const form = els.contextForm;
+      state.editingContextId = file?.context_file_id || null;
+      form.reset();
+      form.title.value = file?.title || '';
+      form.tags.value = (file?.tags || []).join(', ');
+      form.raw_content.value = file?.raw_content || '';
+      form.scope.disabled = Boolean(file);
+      form.dataset.fileName = file?.file_name || '';
+      form.dataset.contentType = file?.content_type || 'text/plain';
+      els.contextFormTitle.textContent = file ? `Edit ${file.title}` : 'Add document';
+      els.contextCancel.hidden = !file;
+    }
+
+    // form.title is the input: a named control wins over the element property.
+    els.contextForm.file.addEventListener('change', () => withStatus(async () => {
+      const [file] = els.contextForm.file.files;
+      if (!file) return;
+      const text = await file.text();
+      if (text.includes('\u0000')) throw new Error(`${file.name} is not a text file. Copy its text into the form instead.`);
+      els.contextForm.raw_content.value = text;
+      els.contextForm.title.value ||= file.name;
+      els.contextForm.dataset.fileName = file.name;
+      els.contextForm.dataset.contentType = file.type || 'text/plain';
+    }));
+
+    els.contextCancel.addEventListener('click', () => fillContextForm());
+
+    onSubmit(els.contextForm, async form => {
+      const title = form.get('title');
+      const tags = parseTags(form.get('tags'));
+      const content = form.get('raw_content');
+      if (form.get('scope') === 'shared') {
+        await api('/api/knowledge/documents', 'POST', { title, tags, content });
+      } else {
+        const path = state.editingContextId ? `${contextFilesPath()}/${state.editingContextId}` : contextFilesPath();
+        await api(path, state.editingContextId ? 'PUT' : 'POST', {
+          title,
+          tags,
+          raw_content: content,
+          file_name: els.contextForm.dataset.fileName || null,
+          content_type: els.contextForm.dataset.contentType || 'text/plain',
+        });
+      }
+      fillContextForm();
+      await refreshSelectedDomain();
+      setStatus(`Saved ${title}.`);
+    });
+
+    // --- New task ------------------------------------------------------------
+
+    function renderTaskFields(values = {}) {
+      const type = TASK_TYPES[els.taskForm.task_type.value];
+      els.taskHint.textContent = type.hint;
+      els.taskFields.innerHTML = type.fields.map(field => {
+        const value = values[field.name];
+        if (field.kind === 'numbers') {
+          return `<div class="numbers">${field.parts.map(part => `
+            <label>${escapeHtml(fieldTitle(part))}
+              <input name="${field.name}.${part}" type="number" min="0" step="1" value="${escapeHtml(value?.[part])}" />
+            </label>
+          `).join('')}</div>`;
+        }
+        const attributes = `name="${field.name}" placeholder="${escapeHtml(field.placeholder)}" ${field.required ? 'required' : ''}`;
+        const text = escapeHtml(asText(value));
+        return `<label>${escapeHtml(field.label)}${field.kind ? `<textarea ${attributes}>\n${text}</textarea>` : `<input ${attributes} value="${text}" />`}</label>`;
+      }).join('');
+    }
+
+    function asText(value) {
+      if (value === undefined || value === null) return '';
+      if (Array.isArray(value)) return value.map(asText).join('\n');
+      return typeof value === 'object' ? JSON.stringify(value) : String(value);
+    }
+
+    function readTaskInput(form) {
+      const input = {};
+      TASK_TYPES[form.get('task_type')].fields.forEach(field => {
+        if (field.kind === 'numbers') {
+          const entered = field.parts.filter(part => form.get(`${field.name}.${part}`) !== '');
+          if (entered.length) {
+            input[field.name] = Object.fromEntries(entered.map(part => [part, Number(form.get(`${field.name}.${part}`))]));
+          }
+          return;
+        }
+        const value = form.get(field.name).trim();
+        if (value) input[field.name] = field.kind === 'lines' ? splitBy(value, '\n') : value;
+      });
+      return input;
+    }
+
+    function renderContextChoice() {
+      const files = state.documents.filter(file => !file.shared);
+      const checked = new Set([...els.contextChoice.querySelectorAll('input:checked')].map(input => input.value));
+      els.contextChoice.innerHTML = files.length ? files.map(file => `
+        <label class="check">
+          <input type="checkbox" name="selected_context_ids" value="${escapeHtml(file.id)}" ${checked.has(file.id) ? 'checked' : ''} />
+          ${escapeHtml(file.title)}
+        </label>
+      `).join('') : '<div class="empty">This domain has no documents yet.</div>';
+    }
+
+    function prefillTask(type, values) {
+      els.taskForm.task_type.value = type;
+      renderTaskFields(values);
+      els.taskForm.scrollIntoView({ behavior: 'smooth' });
+      setStatus(`${taskLabel(type)}: check the input and run the task.`);
+    }
+
+    els.taskForm.task_type.addEventListener('change', () => {
+      // Keep what the new type also has.
+      const values = Object.fromEntries([...new FormData(els.taskForm)].filter(([name]) => !name.includes('.')));
+      renderTaskFields(values);
+    });
+
+    els.taskForm.context_scope.addEventListener('change', () => {
+      els.contextChoice.hidden = els.taskForm.context_scope.value !== 'manual_selection';
+    });
+
+    onSubmit(els.taskForm, async form => {
+      const scope = form.get('context_scope');
+      const selected = scope === 'manual_selection' ? form.getAll('selected_context_ids') : [];
+      if (scope === 'manual_selection' && !selected.length) throw new Error('select at least one document');
+      const created = await api('/api/tasks', 'POST', {
+        domain_id: state.selectedDomain.domain_id,
+        task_type: form.get('task_type'),
+        context_scope: scope,
+        selected_context_ids: selected,
+        input: readTaskInput(form),
+        model_name: form.get('model_name') || null,
+      });
+      watchTask(created.task_id);
+    });
+
+    // --- Task result ---------------------------------------------------------
+
+    function renderList(value) {
+      return `<ul>${value.map(item => `<li>${escapeHtml(asText(item))}</li>`).join('')}</ul>`;
+    }
+
+    function renderField([name, value]) {
+      let content = '';
+      if (Array.isArray(value)) {
+        content = value.length ? renderList(value) : '';
+      } else if (value && typeof value === 'object' && !(value.areas && !value.areas.length)) {
+        const parts = Object.entries(value).filter(([, item]) => item !== '' && asText(item) !== '');
+        content = parts.length ? renderList(parts.map(([key, item]) => `${fieldTitle(key)}: ${asText(item)}`)) : '';
+      } else if (value !== '' && typeof value !== 'object') {
+        content = `<div>${escapeHtml(value)}</div>`;
+      }
+      return content && `<div class="item"><h4>${escapeHtml(fieldTitle(name))}</h4>${content}</div>`;
+    }
+
+    function renderTestCase(testCase) {
+      return `
+        <div class="item test-case">
+          <h4>${escapeHtml(testCase.id)}: ${escapeHtml(testCase.title)}</h4>
+          <div class="row"><span class="badge">${escapeHtml(testCase.priority)}</span><span class="badge">${escapeHtml(testCase.type)}</span></div>
+          ${testCase.preconditions?.length ? `<div class="muted">Preconditions</div>${renderList(testCase.preconditions)}` : ''}
+          ${testCase.steps?.length ? `<ol>${testCase.steps.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>` : ''}
+          <div><span class="muted">Expected:</span> ${escapeHtml(testCase.expected_result || '—')}</div>
+        </div>
+      `;
+    }
+
+    function formatElapsed(since) {
+      const seconds = Math.max(0, Math.round((Date.now() - new Date(since)) / 1000));
+      return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    }
+
+    function renderProgress(task) {
+      return `<div class="item"><strong>${task.state === 'created' ? 'Waiting in the queue' : 'The model is writing the answer'} · ${formatElapsed(task.created_at)}</strong>
+        <div class="muted">Without a GPU this can take several minutes. You can close the page: the result is saved in the task list.</div></div>`;
+    }
+
+    function renderResult() {
+      const task = state.openTask;
+      if (!task) {
+        els.resultView.innerHTML = '<div class="empty">Run a task or open one from the list to see its result.</div>';
+        return;
+      }
+      const result = task.result;
+      const domain = state.domains.find(item => item.domain_id === task.domain_id);
+      const canRetry = task.state === 'failed' || result?.fallback;
+      const next = !canRetry && nextStep(task);
+      const exportUrl = format => `/api/tasks/${encodeURIComponent(task.task_id)}/export?format=${format}`;
+      const usedContext = result?.used_context || [];
+
+      els.resultView.innerHTML = `
+        <div class="item">
+          <strong>${escapeHtml(taskLabel(task.task_type))}</strong>
+          <div class="muted">${escapeHtml(task.task_id)} · ${escapeHtml(domain?.name || 'no domain')}${result ? ` · ${escapeHtml(result.generated_by?.model_name)}` : ''}</div>
+          <div class="row">
+            <span class="badge" id="result-state">${escapeHtml(task.state)}</span>
+            ${result?.fallback ? '<span class="badge warning">fallback</span>' : ''}
+          </div>
+          ${result?.fallback ? `<div class="muted">The model gave no usable answer, this is a template: ${escapeHtml(result.fallback_reason || 'unknown reason')}</div>` : ''}
+          ${task.state === 'failed' ? `<div class="muted">${escapeHtml(task.error || 'The task failed.')}</div>` : ''}
+          ${task.state === 'completed' && result ? `
+            <div class="row">
+              <a class="download" href="${exportUrl('markdown')}" download>Download Markdown</a>
+              ${result.test_cases?.length ? `<a class="download" href="${exportUrl('csv')}" download>Download test cases (CSV)</a>` : ''}
+            </div>
+          ` : ''}
+          <div class="item-actions">
+            ${canRetry ? '<button class="secondary" type="button" data-action="retry">Retry</button>' : ''}
+            ${next ? `<button type="button" data-action="next">${escapeHtml(next.label)}</button>` : ''}
+            <button class="secondary" type="button" data-action="reuse">Edit input and run again</button>
+          </div>
+        </div>
+        ${ACTIVE_STATES.includes(task.state) ? renderProgress(task) : ''}
+        ${result ? `
+          ${result.summary ? `<div class="item"><h4>Summary</h4><div>${escapeHtml(result.summary)}</div></div>` : ''}
+          ${Object.entries(result).filter(([name]) => !HIDDEN_RESULT_FIELDS.includes(name)).map(renderField).join('')}
+          ${(result.test_cases || []).map(renderTestCase).join('')}
+          <div class="item" id="used-context">
+            <h4>Used knowledge</h4>
+            ${usedContext.length ? usedContext.map(item => `
+              <details><summary>${escapeHtml(item.title || item.context_file_id)}</summary><div class="muted">${escapeHtml(item.preview)}</div></details>
+            `).join('') : '<div class="muted">No document matched this task.</div>'}
+          </div>
+          <details class="item"><summary>Raw JSON</summary><div class="code">${escapeHtml(JSON.stringify(result, null, 2))}</div></details>
+        ` : ''}
+      `;
+      els.resultView.querySelector('[data-action="retry"]')?.addEventListener('click', () => retryTask(task.task_id));
+      els.resultView.querySelector('[data-action="next"]')?.addEventListener('click', () => prefillTask(next.type, next.values));
+      els.resultView.querySelector('[data-action="reuse"]').addEventListener('click', () => prefillTask(task.task_type, task.input.input));
+    }
+
+    // The follow-up that naturally uses this result as its input.
+    function nextStep(task) {
+      const { result } = task;
+      const input = task.input.input || {};
+      if (!result) return null;
+      if (task.task_type === 'requirements_analysis') {
+        return {
+          type: 'test_case_generation',
+          label: 'Generate test cases from this',
+          values: { ...input, coverage_gaps: [...result.coverage_gaps, ...result.suggested_test_areas] },
+        };
+      }
+      if (task.task_type === 'test_case_generation') {
+        return {
+          type: 'manual_test_case_review',
+          label: 'Review these test cases',
+          values: { ...input, test_cases: result.test_cases.map(testCaseToText).join('\n\n') },
+        };
+      }
+      if (task.task_type === 'test_report') {
+        return {
+          type: 'release_readiness',
+          label: 'Assess release readiness',
+          values: { ...input, release_scope: input.executed_scope, notes: [input.notes, result.quality_assessment].filter(Boolean) },
+        };
+      }
+      return null;
+    }
+
+    function testCaseToText(testCase) {
+      return [
+        `${testCase.id} ${testCase.title}`,
+        ...(testCase.preconditions?.length ? [`Preconditions: ${testCase.preconditions.join('; ')}`] : []),
+        ...testCase.steps.map((step, index) => `${index + 1}. ${step}`),
+        `Expected: ${testCase.expected_result}`,
+      ].join('\n');
+    }
+
+    async function showTask(taskId) {
+      state.openTask = await api(`/api/tasks/${taskId}`);
+      renderResult();
+      return state.openTask;
+    }
+
+    // Show the task and follow it until it ends or another task is opened.
+    async function watchTask(taskId) {
+      await withStatus(async () => {
+        let task = await showTask(taskId);
+        if (ACTIVE_STATES.includes(task.state)) {
+          setStatus(`${taskLabel(task.task_type)} started.`);
+          await loadTasks();
+          while (ACTIVE_STATES.includes(task.state)) {
+            await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS));
+            if (state.openTask?.task_id !== taskId) return;
+            try {
+              task = await api(`/api/tasks/${taskId}`);
+            } catch (error) {
+              console.error(error);
+              continue;
+            }
+            if (state.openTask?.task_id !== taskId) return;
+            state.openTask = task;
+            renderResult();
+          }
+          await loadTasks();
+        }
+        setStatus(`${taskLabel(task.task_type)} ${task.state}${task.result?.fallback ? ', but only with a template' : ''}.`, task.state === 'failed');
+      });
+    }
+
+    function retryTask(taskId) {
+      return withStatus(async () => {
+        const model = els.taskForm.model_name.value;
+        const created = await api(`/api/tasks/${taskId}/retry${model ? `?model_name=${encodeURIComponent(model)}` : ''}`, 'POST');
+        watchTask(created.task_id);
+      });
+    }
+
+    // --- Task list -----------------------------------------------------------
 
     async function loadTasks() {
       const params = new URLSearchParams({ limit: TASK_PAGE_SIZE, offset: state.taskOffset });
@@ -785,18 +1293,20 @@
       els.taskPage.textContent = data.tasks.length ? `${data.offset + 1}–${last} of ${data.total}` : `0 of ${data.total}`;
       els.taskPrev.disabled = data.offset === 0;
       els.taskNext.disabled = last >= data.total;
+      return data.tasks;
     }
 
     function renderTasks(tasks) {
-      els.taskList.innerHTML = tasks.length ? '' : '<div class="empty">No tasks match the filters.</div>';
+      els.taskList.innerHTML = tasks.length ? '' : '<div class="empty">No tasks here yet.</div>';
       tasks.forEach(task => {
         const fallback = Boolean(task.result?.fallback);
         const domain = state.domains.find(item => item.domain_id === task.domain_id);
+        const title = task.input?.input?.title;
         const el = document.createElement('div');
         el.className = 'item';
         el.innerHTML = `
           <div>
-            <strong>${escapeHtml(task.task_type)}</strong>
+            <strong>${escapeHtml(taskLabel(task.task_type))}${title ? `: ${escapeHtml(title)}` : ''}</strong>
             <div class="muted">${escapeHtml(task.task_id)} · ${escapeHtml(new Date(task.created_at).toLocaleString())} · ${escapeHtml(domain?.name || task.domain_id || 'no domain')}</div>
           </div>
           <div class="row">
@@ -804,219 +1314,21 @@
             ${fallback ? '<span class="badge warning">fallback</span>' : ''}
           </div>
           <div class="item-actions">
-            ${task.result ? '<button class="secondary" type="button" data-action="open">Open result</button>' : ''}
+            <button class="secondary" type="button" data-action="open">Open</button>
             ${task.state === 'failed' || fallback ? '<button class="secondary" type="button" data-action="retry">Retry</button>' : ''}
           </div>
         `;
-        el.querySelector('[data-action="open"]')?.addEventListener('click', () => {
-          state.lastTaskId = task.task_id;
-          state.lastResult = task.result;
-          renderResult();
-          els.resultView.scrollIntoView({ behavior: 'smooth' });
+        el.querySelector('[data-action="open"]').addEventListener('click', () => {
+          watchTask(task.task_id);
+          els.resultPanel.scrollIntoView({ behavior: 'smooth' });
         });
         el.querySelector('[data-action="retry"]')?.addEventListener('click', event => {
           event.target.disabled = true;
-          return withStatus(() => trackTask(api(`/api/tasks/${task.task_id}/retry`, { method: 'POST' })));
+          return retryTask(task.task_id);
         });
         els.taskList.appendChild(el);
       });
     }
-
-    async function withStatus(action) {
-      try {
-        await action();
-      } catch (error) {
-        console.error(error);
-        setStatus(`Request failed: ${error.message}`);
-      }
-    }
-
-    async function trackTask(request) {
-      try {
-        const created = await request;
-        state.lastTaskId = created.task_id;
-        state.lastResult = null;
-        renderResult();
-        setStatus(`Task ${created.task_id} created.`);
-        await loadTasks();
-        await pollResult(created.task_id);
-      } finally {
-        await loadTasks();
-      }
-    }
-
-    function escapeHtml(value) {
-      return String(value)
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#39;');
-    }
-
-    async function loadDomains() {
-      const data = await api('/api/domains');
-      state.domains = Array.isArray(data) ? data : (data.domains || []);
-      renderDomains();
-      renderTaskDomainFilter();
-      if (!state.selectedDomain && state.domains.length) {
-        await selectDomain(state.domains[0].domain_id);
-      }
-    }
-
-    async function selectDomain(domainId) {
-      state.selectedDomain = await api(`/api/domains/${domainId}`);
-      state.profile = await api(`/api/domains/${domainId}/profile`);
-      const contextData = await api(`/api/domains/${domainId}/context-files?status=active`, {}, RAG_API_BASE);
-      state.contextFiles = Array.isArray(contextData) ? contextData : (contextData.context_files || []);
-      renderDomains();
-      renderSelectedDomainSummary();
-      fillDomainForm();
-      fillProfileForm();
-      fillContextForm();
-      renderContextList();
-      setStatus(`Selected domain ${state.selectedDomain.name}`);
-    }
-
-    async function refreshSelectedDomain() {
-      if (!state.selectedDomain) return;
-      await loadDomains();
-      await selectDomain(state.selectedDomain.domain_id);
-    }
-
-    async function pollResult(taskId, attempts = 200) {
-      for (let i = 0; i < attempts; i += 1) {
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        const response = await api(`/api/tasks/${taskId}/result`);
-        if (response.result) {
-          state.lastResult = response.result;
-          renderResult();
-          setStatus(`Task ${taskId} ${response.state}${response.result.fallback ? ' with a fallback artifact' : ''}.`);
-          return;
-        }
-        if (response.state === 'failed') {
-          setStatus(`Task ${taskId} failed.`);
-          return;
-        }
-        setStatus(`Waiting for result of ${taskId}...`);
-      }
-      setStatus(`Task ${taskId} created. Result is not ready yet.`);
-    }
-
-    els.domainForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const form = new FormData(els.domainForm);
-      const payload = {
-        name: form.get('name'),
-        slug: form.get('slug'),
-        description: form.get('description') || null,
-        tags: parseTags(form.get('tags')),
-      };
-      const created = await api('/api/domains', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      els.domainForm.reset();
-      setStatus(`Created domain ${created.name}`);
-      await loadDomains();
-      await selectDomain(created.domain_id);
-    });
-
-    els.domainEditForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (!state.selectedDomain) return;
-      const form = new FormData(els.domainEditForm);
-      await api(`/api/domains/${state.selectedDomain.domain_id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          name: form.get('name'),
-          slug: form.get('slug'),
-          description: form.get('description') || null,
-          tags: parseTags(form.get('tags')),
-        }),
-      });
-      setStatus('Domain updated.');
-      await refreshSelectedDomain();
-    });
-
-    els.archiveDomainBtn.addEventListener('click', async () => {
-      if (!state.selectedDomain) return;
-      await api(`/api/domains/${state.selectedDomain.domain_id}/archive`, { method: 'POST' });
-      setStatus('Domain archived.');
-      await refreshSelectedDomain();
-    });
-
-    els.profileForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (!state.selectedDomain) return;
-      const form = new FormData(els.profileForm);
-      await api(`/api/domains/${state.selectedDomain.domain_id}/profile`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          business_scope: form.get('business_scope') || null,
-          prompt_policy: parseJsonField(form.get('prompt_policy'), {}),
-          retrieval_policy: parseJsonField(form.get('retrieval_policy'), {}),
-          supported_artifacts: parseTags(form.get('supported_artifacts')),
-          event_source_settings: {},
-          integration_bindings: [],
-        }),
-      });
-      setStatus('Profile updated.');
-      await refreshSelectedDomain();
-    });
-
-    els.contextForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (!state.selectedDomain) return;
-      const form = new FormData(els.contextForm);
-      const payload = {
-        title: form.get('title'),
-        file_name: form.get('file_name') || null,
-        content_type: form.get('content_type') || 'text/plain',
-        source: 'qa-console',
-        tags: parseTags(form.get('tags')),
-        raw_content: form.get('raw_content'),
-      };
-      if (state.editingContextId) {
-        await api(`/api/domains/${state.selectedDomain.domain_id}/context-files/${state.editingContextId}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        }, RAG_API_BASE);
-        setStatus(`Context file ${state.editingContextId} updated.`);
-      } else {
-        await api(`/api/domains/${state.selectedDomain.domain_id}/context-files`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }, RAG_API_BASE);
-        setStatus('Context file created.');
-      }
-      fillContextForm();
-      await refreshSelectedDomain();
-    });
-
-    els.taskForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (!state.selectedDomain) return;
-      const form = new FormData(els.taskForm);
-      const payload = {
-        project_id: 'default-project',
-        domain_id: state.selectedDomain.domain_id,
-        task_type: form.get('task_type'),
-        mode: 'balanced',
-        approval_mode: 'auto',
-        context_scope: form.get('context_scope'),
-        selected_context_ids: parseTags(form.get('selected_context_ids')),
-        input: {
-          requirement_text: form.get('requirement_text'),
-        },
-        model_provider: 'ollama',
-        model_name: 'llama3',
-      };
-      await withStatus(() => trackTask(api('/api/tasks', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })));
-    });
 
     els.taskFilterForm.addEventListener('change', () => {
       state.taskOffset = 0;
@@ -1033,21 +1345,24 @@
     });
     els.taskRefresh.addEventListener('click', () => withStatus(loadTasks));
 
-    (async function init() {
-      try {
-        await loadDomains();
-        renderSelectedDomainSummary();
-        fillDomainForm();
-        fillProfileForm();
-        renderContextList();
-        renderResult();
-        await loadTasks();
-        setStatus('Ready.');
-      } catch (error) {
-        console.error(error);
-        setStatus(`Failed to load console: ${error.message}`);
-      }
-    })();
+    // --- Start ---------------------------------------------------------------
+
+    for (const select of [els.taskForm.task_type, els.taskFilterForm.task_type]) {
+      select.append(...Object.entries(TASK_TYPES).map(([type, { label }]) => new Option(label, type)));
+    }
+    renderTaskFields();
+    renderResult();
+    checkModel();
+    withStatus(async () => {
+      await loadDomains();
+      const first = state.domains.find(domain => domain.status === 'active') || state.domains[0];
+      if (first) await selectDomain(first.domain_id);
+      els.welcome.hidden = Boolean(first);
+      setStatus('Ready.');
+      // After a reload, continue to show the task that is still running.
+      const active = (await loadTasks()).find(task => ACTIVE_STATES.includes(task.state));
+      if (active) watchTask(active.task_id);
+    });
   </script>
 </body>
 </html>
