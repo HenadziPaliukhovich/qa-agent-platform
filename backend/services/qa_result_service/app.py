@@ -75,13 +75,13 @@ def store_result(payload: ResultPayload):
                 """
                 update tasks
                 set state = %s, result_ref = %s, updated_at = now(), finished_at = now()
-                where task_id = %s and state <> 'cancelled'
+                where task_id = %s and state = 'running'
                 """,
                 (payload.state, result_id, payload.task_id),
             )
             if not cur.rowcount:
-                # Cancelled or deleted while the model was writing.
-                logger.info("Result of a cancelled task is not stored", extra={"task_id": payload.task_id})
+                # Cancelled or deleted while the model was writing, or already stored by an attempt whose answer was lost.
+                logger.info("Result is not stored, the task is not running", extra={"task_id": payload.task_id})
                 return {"status": "ignored", "task_id": payload.task_id, "result_id": None}
             cur.execute(
                 """

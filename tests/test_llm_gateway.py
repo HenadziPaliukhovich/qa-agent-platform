@@ -251,3 +251,11 @@ def test_errors_of_the_external_service_do_not_show_the_key(ollama, external):
 def test_unlisted_external_model_is_rejected(ollama, external):
     assert generate(provider="openai", model_name="other").status_code == 400
     assert ollama.calls == []
+
+
+def test_a_task_cancelled_before_its_answer_starts_does_not_run(ollama):
+    ollama.answers.append(ollama_response(text='{"summary": "ok"}'))
+    client.post("/cancel/task-early")
+    assert generate(task_id="task-early").status_code == 409
+    assert ollama.calls == []
+    assert generate(task_id="task-next").status_code == 200

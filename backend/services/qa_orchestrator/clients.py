@@ -37,6 +37,28 @@ def _search(path: str, query: dict) -> dict:
     return _wait_for_restart(search, requests.ConnectionError)
 
 
+class _OllamaUnreachable(Exception):
+    pass
+
+
+def _wait_for_ollama() -> None:
+    """A restart of Ollama must not turn the waiting tasks into templates."""
+    def check():
+        response = requests.get(f"{LLM_GATEWAY_URL}/models", timeout=20)
+        if response.ok and not response.json().get("reachable"):
+            raise _OllamaUnreachable("Ollama is not reachable")
+
+    try:
+        _wait_for_restart(check, _OllamaUnreachable)
+    except (_OllamaUnreachable, requests.RequestException) as exc:
+        # The gateway explains the problem in its answer.
+        logger.warning("Ollama did not answer: %s", exc)
+
+
+class _GatewayBusy(requests.HTTPError):
+    """HTTP 503: the gateway gives Ollama a pause of 30 seconds after several errors."""
+
+
 def build_retrieval_query(input_data: dict[str, Any]) -> str:
     """Collect the text of the task input, whatever fields this task type has."""
     parts: list[str] = []
@@ -162,11 +184,15 @@ def call_llm_gateway(event: dict, context: list[dict] | None = None) -> dict:
             },
             timeout=LLM_GATEWAY_TIMEOUT_SECONDS,
         )
+        if response.status_code == 503:
+            raise _GatewayBusy(response=response)
         response.raise_for_status()
         return response.json()
 
+    if event.get("model_provider") in (None, "ollama"):
+        _wait_for_ollama()
     try:
-        return _wait_for_restart(generate, requests.ConnectionError)
+        return _wait_for_restart(generate, requests.ConnectionError, _GatewayBusy)
     except Exception as exc:
         reason = _describe_gateway_error(exc)
         logger.warning("LLM gateway call failed for task %s: %s", event.get("task_id"), reason)

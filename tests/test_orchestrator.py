@@ -396,3 +396,43 @@ def test_a_point_is_reported_in_one_field_only():
 def test_invented_keys_and_numbers_are_named(task_type, answer, unverified):
     sources = [{"open_defects": ["PAY-812 high: credited twice"], "observed_results": {"passed": 118, "failed": 10}}, None]
     assert find_unverified(task_type, {"summary": answer, "fallback_reason": "ABC-1"}, sources) == unverified
+
+
+def test_tasks_wait_for_a_restart_of_ollama(services, monkeypatch):
+    model_output(services, summary="ok")
+    states = [False, False, True]
+    monkeypatch.setattr(clients.requests, "get", lambda url, timeout: http_response(200, {"reachable": states.pop(0)}))
+    assert run(make_event("test_plan"))["fallback"] is False
+    assert states == []
+    # An external model needs no Ollama.
+    assert run(make_event("test_plan", model_provider="openai"))["fallback"] is False
+
+
+def test_the_pause_of_the_gateway_costs_no_answer(monkeypatch):
+    answers = [http_response(503, {"detail": "circuit is open"}), http_response(200, {"normalized_output": {"summary": "S"}})]
+    monkeypatch.setattr(clients.requests, "post", lambda url, **options: answers.pop(0))
+    monkeypatch.setattr(clients.requests, "get", lambda url, timeout: http_response(200, {"reachable": True}))
+    assert clients.call_llm_gateway(make_event())["normalized_output"] == {"summary": "S"}
+
+
+def test_an_idle_service_looks_for_tasks_that_were_never_queued(monkeypatch):
+    worker = make_runtime(lambda event: None)
+    monkeypatch.setattr(runtime, "IDLE_CHECK_SECONDS", 0)
+    monkeypatch.setattr(worker, "recover_tasks", worker.stop_event.set)
+    worker.stop_event.wait = lambda seconds: pytest.fail("no error expected")
+    idle = iter(range(100))
+
+    class Consumer:
+        def __iter__(self):
+            next(idle)
+            return iter([])
+
+    worker._consume(Consumer())
+    assert worker.stop_event.is_set()
+
+
+def test_a_stored_result_is_not_turned_into_a_failure(db):
+    worker = make_runtime(lambda event: None)
+    worker.get_conn = db
+    worker.publish_status("task-1", "failed", "topic")
+    assert db.executed("state in ('running', %s)") == [("failed", True, "task-1", "failed")]

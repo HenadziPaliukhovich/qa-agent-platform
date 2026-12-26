@@ -1,6 +1,7 @@
 import json
 import logging
 import threading
+import time
 from uuid import uuid4
 
 import psycopg
@@ -9,6 +10,8 @@ from kafka import KafkaConsumer, KafkaProducer
 logger = logging.getLogger("qa-orchestrator")
 
 CONSUMER_RETRY_SECONDS = 5
+# How often an idle service looks for tasks that never reached the queue.
+IDLE_CHECK_SECONDS = 60
 # A task that stops the service again and again must not block the queue.
 MAX_ATTEMPTS = 3
 
@@ -117,12 +120,12 @@ class OrchestratorRuntime:
                     """
                     update tasks
                     set state = %s, updated_at = now(), finished_at = case when %s then coalesce(finished_at, now()) end
-                    where task_id = %s and state <> 'cancelled'
+                    where task_id = %s and state in ('running', %s)
                     """,
-                    (state, state in ("completed", "failed"), task_id),
+                    (state, state in ("completed", "failed"), task_id, state),
                 )
                 if not cur.rowcount:
-                    logger.info("Task was cancelled or deleted, its state is kept", extra={"task_id": task_id})
+                    logger.info("Task is finished, cancelled or deleted, its state is kept", extra={"task_id": task_id})
                     return
                 cur.execute(
                     """
@@ -183,7 +186,11 @@ class OrchestratorRuntime:
         logger.info("Kafka consumer loop stopped")
 
     def _consume(self, consumer: KafkaConsumer) -> None:
+        checked_at = time.monotonic()
         while not self.stop_event.is_set():
+            if time.monotonic() - checked_at >= IDLE_CHECK_SECONDS:
+                self.recover_tasks()
+                checked_at = time.monotonic()
             for message in consumer:
                 if self.stop_event.is_set():
                     break
@@ -195,6 +202,7 @@ class OrchestratorRuntime:
                 # Raises only when the state of the task could not be saved. Then the loop starts again and
                 # recover_tasks finds the task as soon as the database answers.
                 self.process_task_event(event)
+                checked_at = time.monotonic()
 
     def startup(self):
         self.producer = self.create_producer()

@@ -39,3 +39,9 @@ def test_result_of_a_cancelled_task_is_not_stored(client, db):
     })
     assert response.json()["status"] == "ignored"
     assert db.executed("insert into results") == []
+
+
+def test_only_the_result_of_a_running_task_is_stored(client, db):
+    """A repeated request must not replace the result, which somebody may have edited since then."""
+    client.post("/internal/results", json={"task_id": "task-1", "state": "completed", "result": {"artifact_type": "qa_test_plan"}})
+    assert db.executed("and state = 'running'")

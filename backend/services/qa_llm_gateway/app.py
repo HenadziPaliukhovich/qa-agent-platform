@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import json
 import logging
 import os
@@ -175,6 +176,8 @@ class Generation:
 
 
 _generations: dict[str, Generation] = {}
+# Tasks that were cancelled before their answer started. A task is never run again under the same ID after that.
+_cancelled_early: deque[str] = deque(maxlen=1000)
 
 
 def _describe_http_error(error: Exception, model_name: str) -> str:
@@ -343,6 +346,8 @@ def cancel(task_id: str):
     generation = _generations.get(task_id)
     if generation:
         generation.cancelled.set()
+    else:
+        _cancelled_early.append(task_id)
     return {"cancelled": generation is not None}
 
 
@@ -370,6 +375,8 @@ def generate(req: GenerateRequest) -> GenerateResponse:
 
     generation, task_id = Generation(), req.task_id or ""
     if task_id:
+        if task_id in _cancelled_early:
+            raise HTTPException(status_code=409, detail="The task was cancelled")
         # After a restart of the orchestrator the first answer to the same task has no reader any more.
         if task_id in _generations:
             _generations[task_id].cancelled.set()
