@@ -36,6 +36,8 @@ Tasks run one after another, in the order of their creation. Five people who sub
 
 After a crash or a restart the tasks continue: the database knows what was unfinished. A task that was running starts from the beginning. After three crashes in a row it is marked as failed, so that it does not block the others.
 
+When Ollama does not answer, a task waits about two minutes for it. After that it ends with a template and can be run again with "Try again".
+
 ## Backups
 
 The container `backup` saves the database to `./backups` when it starts and then every 24 hours, and keeps the newest 14 copies (`BACKUP_PATH`, `BACKUP_KEEP`, `BACKUP_INTERVAL_HOURS`). A copy is checked before it gets its final name. When there is no fresh copy, the container is `unhealthy`. Copies made before an upgrade (`before-upgrade-*`) are not deleted automatically.
@@ -90,5 +92,6 @@ By default everything is kept. `RETENTION_DAYS=180` deletes, once a day, finishe
 | "Model is being downloaded" does not go away | `docker compose logs ollama_pull`. The download needs access to `ollama.com` |
 | `db_migrate`: the database does not accept the password | `.env` was lost or replaced. Restore it, or [change the password](#change-a-password) with `docker compose exec postgres`, which needs none |
 | Answers stop in the middle or ignore documents | Raise `OLLAMA_NUM_CTX`, or choose fewer documents |
+| "The file could not be read in 60 seconds" or "needs too much memory" | Split the document, or save it as text, CSV or Markdown |
 | The disk is full | `docker system df`, `du -sh backups`, `docker compose exec ollama ollama list` |
 | `backup` is `unhealthy` | `docker compose logs backup`. Usually the folder is full or not writable |

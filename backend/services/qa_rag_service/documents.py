@@ -4,8 +4,11 @@ from __future__ import annotations
 import csv
 import io
 import re
+import subprocess
+import sys
+import threading
 import zipfile
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Iterable
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
@@ -13,6 +16,10 @@ MAX_TEXT_LENGTH = 2_000_000
 MAX_PDF_PAGES = 1000
 # Office files are archives; a small one can unpack into gigabytes.
 MAX_UNPACKED_BYTES = 150 * 1024 * 1024
+# A small file can also need any amount of time or memory, so files are read in a separate process with these limits.
+# The time, twice for a file that waits, is within the timeout of the console; the memory below the limit of the container.
+READ_TIMEOUT_SECONDS = 60
+READ_MEMORY_BYTES = 400 * 1024 * 1024
 
 OLD_OFFICE = {".doc": "DOCX", ".xls": "XLSX", ".rtf": "DOCX", ".odt": "DOCX", ".ods": "XLSX", ".ppt": "PDF", ".pptx": "PDF"}
 
@@ -24,7 +31,7 @@ class DocumentError(ValueError):
 def _clean(text: str) -> str:
     # Postgres stores no zero bytes.
     text = text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").replace("\u00ad", "").replace("\u00a0", " ")
-    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = "\n".join(line.rstrip(" \t") for line in text.split("\n"))
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
@@ -44,14 +51,17 @@ def _decode(data: bytes) -> str:
 
 def _table(rows: Iterable[Iterable]) -> list[str]:
     """Each row becomes a line that names its columns, so a fragment of a long table still makes sense."""
-    lines, header = [], None
+    lines, header, length = [], None, 0
     for row in rows:
+        if length > MAX_TEXT_LENGTH:
+            break
         cells = ["" if cell is None else " ".join(str(cell).split()) for cell in row]
         if not any(cells):
             continue
         if header is None:
             header = cells
             lines.append(" | ".join(cell for cell in cells if cell))
+            length += len(lines[-1])
             continue
         named = []
         for index, cell in enumerate(cells):
@@ -59,6 +69,7 @@ def _table(rows: Iterable[Iterable]) -> list[str]:
                 name = header[index] if index < len(header) else ""
                 named.append(f"{name}: {cell}" if name else cell)
         lines.append(" | ".join(named))
+        length += len(lines[-1])
     return lines
 
 
@@ -94,12 +105,15 @@ def _read_docx(data: bytes) -> str:
     from docx.table import Table
 
     _check_archive(data)
+    def cell_texts(row) -> list[str]:
+        # A merged cell is repeated for every column that it covers.
+        cells = row.cells
+        return [cell.text for index, cell in enumerate(cells) if index == 0 or cell._tc is not cells[index - 1]._tc]
+
     parts = []
     for block in Document(io.BytesIO(data)).iter_inner_content():
         if isinstance(block, Table):
-            # A merged cell is repeated for every column that it covers.
-            rows = [[cell.text for index, cell in enumerate(row.cells) if index == 0 or cell._tc is not row.cells[index - 1]._tc] for row in block.rows]
-            parts.append("\n".join(_table(rows)))
+            parts.append("\n".join(_table(map(cell_texts, block.rows))))
         elif block.text.strip():
             style = (block.style.name if block.style else "") or ""
             level = re.fullmatch(r"Heading (\d)", style)
@@ -113,16 +127,13 @@ def _read_xlsx(data: bytes) -> str:
 
     _check_archive(data)
     workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    parts, length = [], 0
+    parts = []
     for sheet in workbook.worksheets:
         if sheet.sheet_state != "visible":
             continue
-        lines = []
-        for line in _table(sheet.iter_rows(values_only=True)):
-            lines.append(line)
-            length += len(line)
-            if length > MAX_TEXT_LENGTH:
-                break
+        # The size that the file claims can be wrong, or a million empty rows up to one stray cell.
+        sheet.reset_dimensions()
+        lines = _table(sheet.iter_rows(values_only=True))
         if lines:
             parts.append(f"# {sheet.title}\n\n" + "\n".join(lines))
     workbook.close()
@@ -161,7 +172,7 @@ def extract_text(file_name: str, data: bytes) -> str:
     reader = READERS.get(suffix, _decode)
     try:
         text = _clean(reader(data))
-    except DocumentError:
+    except (DocumentError, MemoryError):
         raise
     except Exception as error:
         raise DocumentError(f"The file is damaged or is not a real {suffix or 'text'} file") from error
@@ -170,3 +181,49 @@ def extract_text(file_name: str, data: bytes) -> str:
     if len(text) > MAX_TEXT_LENGTH:
         raise DocumentError(f"The text is longer than {MAX_TEXT_LENGTH:,} characters. Split the file")
     return text
+
+
+EXIT_UNREADABLE = 3
+_one_file_at_a_time = threading.Lock()
+
+
+def extract_text_safely(file_name: str, data: bytes) -> str:
+    """extract_text in a separate process, so a difficult file cannot stop the service."""
+    command = [sys.executable, "-m", "backend.services.qa_rag_service.documents", PurePath(file_name).suffix.replace("\x00", "")]
+    if not _one_file_at_a_time.acquire(timeout=READ_TIMEOUT_SECONDS - 10):
+        raise DocumentError("Other files are being read. Try again in a minute")
+    try:
+        result = subprocess.run(
+            command, input=data, capture_output=True, timeout=READ_TIMEOUT_SECONDS, cwd=Path(__file__).resolve().parents[3],
+        )
+    except subprocess.TimeoutExpired as error:
+        raise DocumentError(
+            f"The file could not be read in {READ_TIMEOUT_SECONDS} seconds. Split it or save it in another format",
+        ) from error
+    finally:
+        _one_file_at_a_time.release()
+    text = result.stdout.decode("utf-8")
+    if result.returncode == EXIT_UNREADABLE:
+        raise DocumentError(text)
+    if result.returncode:
+        raise DocumentError("The file needs too much memory. Split it or save it in another format")
+    return text
+
+
+def _main() -> None:
+    import resource
+
+    if sys.platform == "linux":
+        resource.setrlimit(resource.RLIMIT_AS, (READ_MEMORY_BYTES, READ_MEMORY_BYTES))
+    code = 0
+    try:
+        text = extract_text(f"file{sys.argv[1]}", sys.stdin.buffer.read())
+    except DocumentError as error:
+        text, code = str(error), EXIT_UNREADABLE
+    sys.stdout.buffer.write(text.encode("utf-8", errors="replace"))
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    _main()
