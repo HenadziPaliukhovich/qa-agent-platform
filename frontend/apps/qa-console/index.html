@@ -779,7 +779,8 @@
       } else if (!models.length) {
         showModelProblem(
           `The model ${defaultModel} is not installed yet. If the stack was started with docker-compose.ollama.yml, `
-          + 'the download is running and this message disappears when it ends. Otherwise run:',
+          + 'it is being downloaded and this message disappears when it is ready (docker logs of ollama_pull show the progress). '
+          + 'Otherwise run:',
           `ollama pull ${defaultModel}`,
         );
       } else {
@@ -1107,6 +1108,7 @@
         model_name: form.get('model_name') || null,
       });
       watchTask(created.task_id);
+      showResultPanel();
     });
 
     // --- Task result ---------------------------------------------------------
@@ -1242,6 +1244,10 @@
       ].join('\n');
     }
 
+    function showResultPanel() {
+      els.resultPanel.scrollIntoView({ behavior: 'smooth' });
+    }
+
     async function showTask(taskId) {
       state.openTask = await api(`/api/tasks/${taskId}`);
       renderResult();
@@ -1279,6 +1285,7 @@
         const model = els.taskForm.model_name.value;
         const created = await api(`/api/tasks/${taskId}/retry${model ? `?model_name=${encodeURIComponent(model)}` : ''}`, 'POST');
         watchTask(created.task_id);
+        showResultPanel();
       });
     }
 
@@ -1320,7 +1327,7 @@
         `;
         el.querySelector('[data-action="open"]').addEventListener('click', () => {
           watchTask(task.task_id);
-          els.resultPanel.scrollIntoView({ behavior: 'smooth' });
+          showResultPanel();
         });
         el.querySelector('[data-action="retry"]')?.addEventListener('click', event => {
           event.target.disabled = true;
