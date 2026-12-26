@@ -6,6 +6,15 @@ This file tracks recurring bugs, root causes, fixes, and verification notes so t
 
 ## Issue Log
 
+### 2026-12-26 — problems found in a review of 1.0
+
+- Status: fixed and verified on a running stack.
+- Area: `backend/services`, `frontend`, `scripts`, `infra/backup`
+- Views of the console drew themselves again on the same element, so the buttons kept the handlers with the old data. Open a view again with `reload()` of `main.js`, never by calling the view.
+- Regular expressions and document libraries can need unlimited time or memory for a small file. New readers belong into `documents.py`, which runs in a separate process.
+- The state of a task may change only from `running` to a final state; every update of it checks this.
+- How to verify: `python -m pytest`, `python -m pytest tests_e2e`, `scripts/test_keep_data.sh`, `scripts/test_restore.sh`.
+
 ### 2026-12-26 — problems found while preparing 1.0
 
 - Status: fixed and verified on a running stack.

@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Fixed
+
+- Uploaded files are read in a separate process with limits for time and memory. A sheet with one stray cell far away or with a wrong size inside is read completely, large Word tables are read faster.
+- A restart of Ollama no longer turns the waiting tasks into templates: they wait up to about two minutes for it.
+- A task that was saved but never reached the queue starts after about a minute, without a restart of the orchestrator.
+- A result that is sent twice does not replace an edited version, and a stored result is not marked as failed after a short outage of the database.
+- Two people who edit the same document no longer overwrite each other: the second one gets a message.
+- A task is refused when its text does not fit into the model together with the description of the domain.
+- After adding a user, "Give access back" works without reloading the page. The first document is saved in the domain that was just created. A slow page no longer changes the address of the next one.
+- "Try again" keeps a changed story. Texts that the database cannot store give a message instead of an error 500.
+- Failed backups leave no partial files. An interrupted copy of the data of a version before 1.0 is made again. `restore.sh` lists the copies in `BACKUP_PATH` and swaps the databases in one step.
+
 ## 1.0.0
 
 The first version for daily use by a team. How to upgrade: [README](README.md#upgrade). Existing domains, documents, tasks and results are kept.
