@@ -30,3 +30,12 @@ def test_failed_task_gets_an_error_artifact(client, db):
     client.post("/internal/results", json={"task_id": "task-1", "state": "failed", "error": "boom"})
     content = json.loads(db.executed("insert into results")[0][3])
     assert (content["artifact_type"], content["error_message"]) == ("qa_error", "boom")
+
+
+def test_result_of_a_cancelled_task_is_not_stored(client, db):
+    db.rowcount = 0
+    response = client.post("/internal/results", json={
+        "task_id": "task-1", "state": "completed", "result": {"artifact_type": "qa_test_plan"},
+    })
+    assert response.json()["status"] == "ignored"
+    assert db.executed("insert into results") == []

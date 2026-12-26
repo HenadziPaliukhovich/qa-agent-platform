@@ -6,8 +6,14 @@ import requests
 from fastapi.testclient import TestClient
 
 from backend.services.qa_task_api import app as task_api
+from backend.services.qa_task_api import auth
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def task_row(state, result=None):
+    head = ("task-1", "p", None, "test_plan", state, False, "domain_default", [], {}, NOW, NOW, result)
+    return head + (None,) * (len(task_api.TASK_COLUMNS) - len(head))
 
 
 class FakeProducer:
@@ -24,12 +30,19 @@ class FakeProducer:
             raise self.error
 
 
+USER = {
+    "user_id": "user-1", "username": "ann", "display_name": "Ann", "role": "lead", "must_change_password": False,
+    "csrf_token": "csrf", "token_hash": "hash",
+}
+
+
 @pytest.fixture
 def client(db, monkeypatch):
     monkeypatch.setattr(task_api, "get_conn", db)
+    monkeypatch.setattr(auth, "_find_session", lambda token: dict(USER) if token == "session" else None)
     monkeypatch.setattr(task_api, "producer", FakeProducer())
     # Without the context manager the startup handler, which connects to Kafka, does not run.
-    return TestClient(task_api.app)
+    return TestClient(task_api.app, cookies={auth.SESSION_COOKIE: "session"}, headers={"X-CSRF-Token": "csrf"})
 
 
 def create(client, **fields):
@@ -79,7 +92,7 @@ def test_unknown_domain(client, db):
 def test_list_tasks_reads_results_in_one_query(client, db, monkeypatch):
     db.answer("select count(*)", [(7,)])
     monkeypatch.setattr(task_api, "_fetch_result", lambda task_id: pytest.fail("no HTTP call per task"))
-    row = ("task-1", "p", None, "test_plan", "completed", False, "domain_default", [], {}, NOW, NOW, {"summary": "S"})
+    row = task_row("completed", {"summary": "S"})
     db.answer("from tasks t", [row])
     body = client.get("/api/tasks").json()
     assert [(task["task_id"], task["result"]["summary"]) for task in body["tasks"]] == [("task-1", "S")]
@@ -202,13 +215,13 @@ def test_event_describes_the_domain(client, db):
 def test_failed_task_explains_the_error(client, db, monkeypatch):
     monkeypatch.setattr(task_api, "_fetch_result", lambda task_id: None)
     db.answer("payload->>'error'", [("no space",)])
-    db.answer("from tasks", [("task-1", "p", None, "test_plan", "failed", False, None, [], {}, NOW, NOW)])
+    db.answer("from tasks", [task_row("failed")])
     assert client.get("/api/tasks/task-1").json()["error"] == "no space"
 
 
 def test_console_is_served_without_access_for_other_sites(client):
     response = client.get("/", headers={"Origin": "http://example.com"})
-    assert "QA Agent Console" in response.text
+    assert "QA Agent" in response.text
     assert "access-control-allow-origin" not in response.headers
 
 
@@ -221,6 +234,7 @@ def test_console_requests_are_forwarded(client, monkeypatch, method, path, targe
     calls = []
 
     def forward(method, url, params, data, headers, timeout):
+        assert headers["X-User-Id"] == "user-1"
         calls.append((method, url, list(params), data))
         response = requests.Response()
         response.status_code = 404

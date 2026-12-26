@@ -1,3 +1,4 @@
+"""Files for other tools: Markdown and CSV."""
 import csv
 import io
 import re
@@ -32,13 +33,18 @@ def _numbered(items: list[str]) -> str:
     return "\n".join(f"{index}. {item}" for index, item in enumerate(items, start=1))
 
 
-def test_cases_to_csv(test_cases: list[dict]) -> str:
-    """One row per test case, with a header row for column mapping on import."""
+def _to_csv(columns: list[str], rows: list[list]) -> str:
     output = io.StringIO()
     writer = csv.writer(output, quoting=csv.QUOTE_ALL)
-    writer.writerow(CSV_COLUMNS)
-    for case in test_cases:
-        row = [
+    writer.writerow(columns)
+    writer.writerows([_csv_cell(str(value)) for value in row] for row in rows)
+    return output.getvalue()
+
+
+def test_cases_to_csv(test_cases: list[dict]) -> str:
+    """One row per test case, with a header row for column mapping on import."""
+    return _to_csv(CSV_COLUMNS, [
+        [
             case.get("id", ""),
             case.get("title", ""),
             "\n".join(case.get("preconditions") or []),
@@ -48,8 +54,71 @@ def test_cases_to_csv(test_cases: list[dict]) -> str:
             case.get("type", ""),
             ", ".join(case.get("tags") or []),
         ]
-        writer.writerow([_csv_cell(str(value)) for value in row])
-    return output.getvalue()
+        for case in test_cases
+    ])
+
+
+def _labels(case: dict) -> list[str]:
+    """Jira labels have no spaces."""
+    return ["-".join(str(label).split()) for label in [case.get("type"), *(case.get("tags") or [])] if label]
+
+
+def test_cases_to_jira(test_cases: list[dict]) -> str:
+    """Jira "Import issues from CSV": one work item per test case, with everything else in the description."""
+    rows = []
+    for case in test_cases:
+        parts = [
+            ("Preconditions", "\n".join(f"* {item}" for item in case.get("preconditions") or [])),
+            ("Steps", "\n".join(f"# {step}" for step in case.get("steps") or [])),
+            ("Expected result", case.get("expected_result", "")),
+        ]
+        description = "\n\n".join(f"*{name}*\n{text}" for name, text in parts if text)
+        # A summary in Jira holds 255 characters in one line.
+        summary = " ".join(str(case.get("title", "")).split())[:255]
+        rows.append([summary, "Task", str(case.get("priority", "")).capitalize(), description, " ".join(_labels(case))])
+    return _to_csv(["Summary", "Issue Type", "Priority", "Description", "Labels"], rows)
+
+
+def test_cases_to_testrail(test_cases: list[dict]) -> str:
+    """TestRail "Import from CSV" with the template "Test Case (Text)"; the names are those of its standard fields."""
+    types = {"functional": "Functional", "negative": "Functional", "boundary": "Functional", "resilience": "Destructive"}
+    return _to_csv(["Section", "Title", "Type", "Priority", "Preconditions", "Steps", "Expected Result"], [
+        [
+            "QA Agent",
+            " ".join(str(case.get("title", "")).split())[:250],
+            types.get(str(case.get("type")), "Other"),
+            str(case.get("priority", "")).capitalize(),
+            "\n".join(case.get("preconditions") or []),
+            _numbered(case.get("steps") or []),
+            case.get("expected_result", ""),
+        ]
+        for case in test_cases
+    ])
+
+
+def test_cases_to_xray(test_cases: list[dict]) -> str:
+    """Xray "Test Case Importer": one row per step, the rows of a test case share its number."""
+    rows = []
+    for number, case in enumerate(test_cases, start=1):
+        steps = case.get("steps") or [""]
+        for index, step in enumerate(steps):
+            head = [
+                " ".join(str(case.get("title", "")).split())[:255], "Manual", str(case.get("priority", "")).capitalize(),
+                " ".join(_labels(case)), "\n".join(case.get("preconditions") or []),
+            ] if index == 0 else [""] * 5
+            # The expected result describes the end of the test case.
+            rows.append([number, *head, step, "", case.get("expected_result", "") if index == len(steps) - 1 else ""])
+    return _to_csv(
+        ["Test ID", "Summary", "Test Type", "Priority", "Labels", "Description", "Action", "Data", "Expected Result"], rows,
+    )
+
+
+CSV_EXPORTS = {
+    "csv": test_cases_to_csv,
+    "jira": test_cases_to_jira,
+    "testrail": test_cases_to_testrail,
+    "xray": test_cases_to_xray,
+}
 
 
 def _text(value) -> str:
