@@ -2,10 +2,12 @@
 #   docker compose -f docker-compose.yml -f docker-compose.stub.yml up -d --build
 services:
   stub_ollama:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    working_dir: /app
+    image: qa-agent-platform:local
+    build: .
+    networks: [internal]
+    environment:
+      # Seconds that one answer takes, to look at the queue and at cancelling.
+      STUB_DELAY: ${STUB_DELAY:-0}
     command: python scripts/stub_ollama.py
 
   qa_llm_gateway:

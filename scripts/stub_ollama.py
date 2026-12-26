@@ -3,10 +3,12 @@
 import json
 import os
 import re
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.getenv("STUB_OLLAMA_PORT", "11434"))
 MODEL = "stub"
+DELAY = float(os.getenv("STUB_DELAY", "0"))
 
 
 def build_answer(prompt: str) -> dict:
@@ -69,11 +71,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-        self.send_json({
-            "model": body.get("model"),
-            "response": json.dumps(build_answer(body.get("prompt", ""))),
-            "done": True,
-        })
+        answer = json.dumps(build_answer(body.get("prompt", "")))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        part = max(1, len(answer) // 20)
+        try:
+            for start in range(0, len(answer), part):
+                self.send_line({"response": answer[start:start + part], "done": False})
+                time.sleep(DELAY / 20)
+            self.send_line({"response": "", "done": True, "done_reason": "stop"})
+        except (BrokenPipeError, ConnectionResetError):
+            print("The client stopped the answer", flush=True)
+
+    def send_line(self, payload: dict) -> None:
+        self.wfile.write(json.dumps(payload).encode("utf-8") + b"\n")
+        self.wfile.flush()
 
     def send_json(self, payload: dict) -> None:
         answer = json.dumps(payload).encode("utf-8")

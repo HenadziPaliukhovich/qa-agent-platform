@@ -1,5 +1,6 @@
 from typing import Any, Dict, Optional
 import json
+import logging
 import os
 from uuid import uuid4
 
@@ -8,8 +9,12 @@ from pydantic import BaseModel, TypeAdapter
 import psycopg
 
 from backend.shared.artifacts import ArtifactPayload, QaErrorArtifact
+from backend.shared.logs import AccessLogMiddleware
+
+logger = logging.getLogger("qa-result-service")
 
 app = FastAPI(title="qa-result-service")
+app.add_middleware(AccessLogMiddleware)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://qa:qa@127.0.0.1:5432/qa_agent")
 
@@ -68,18 +73,22 @@ def store_result(payload: ResultPayload):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                insert into results (result_id, task_id, schema_name, content_json)
-                values (%s, %s, %s, %s::jsonb)
-                """,
-                (result_id, payload.task_id, schema_name, json.dumps(content)),
-            )
-            cur.execute(
-                """
                 update tasks
-                set state = %s, result_ref = %s, updated_at = now()
-                where task_id = %s
+                set state = %s, result_ref = %s, updated_at = now(), finished_at = now()
+                where task_id = %s and state <> 'cancelled'
                 """,
                 (payload.state, result_id, payload.task_id),
+            )
+            if not cur.rowcount:
+                # Cancelled or deleted while the model was writing.
+                logger.info("Result of a cancelled task is not stored", extra={"task_id": payload.task_id})
+                return {"status": "ignored", "task_id": payload.task_id, "result_id": None}
+            cur.execute(
+                """
+                insert into results (result_id, task_id, schema_name, content_json, version)
+                select %s, %s, %s, %s::jsonb, coalesce(max(version), 0) + 1 from results where task_id = %s
+                """,
+                (result_id, payload.task_id, schema_name, json.dumps(content), payload.task_id),
             )
             cur.execute(
                 """

@@ -1,4 +1,4 @@
-from typing import List, Literal, Union
+from typing import List, Literal, Union, get_args
 from pydantic import BaseModel, Field, ConfigDict
 
 
@@ -31,6 +31,8 @@ class BaseArtifact(BaseModel):
     fallback_reason: str = ""
     domain_id: str = ""
     used_context: List[UsedContextItem] = Field(default_factory=list)
+    # Defect keys and numbers that are neither in the task nor in the documents.
+    unverified: List[str] = Field(default_factory=list)
 
 
 class SourceContext(BaseModel):
@@ -156,3 +158,16 @@ ArtifactPayload = Union[
     QaTestCaseBundle,
     QaErrorArtifact,
 ]
+
+_FIELD_ORDER = {
+    model.model_fields["artifact_type"].default: {name: position for position, name in enumerate(model.model_fields)}
+    for model in get_args(ArtifactPayload)
+}
+
+
+def in_reading_order(result: dict | None) -> dict | None:
+    """The database does not keep the order of the fields."""
+    if not isinstance(result, dict):
+        return result
+    order = _FIELD_ORDER.get(result.get("artifact_type"), {})
+    return dict(sorted(result.items(), key=lambda item: order.get(item[0], len(order))))

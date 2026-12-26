@@ -1,14 +1,25 @@
-from fastapi import FastAPI
+from contextlib import asynccontextmanager
 import logging
 import os
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from backend.services.qa_orchestrator.clients import persist_result
 from backend.services.qa_orchestrator.dispatcher import get_task_handler
 from backend.services.qa_orchestrator.runtime import OrchestratorRuntime
 
-app = FastAPI(title="qa-orchestrator")
 logger = logging.getLogger("qa-orchestrator")
-logging.basicConfig(level=logging.INFO)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    runtime.startup()
+    yield
+    runtime.shutdown()
+
+
+app = FastAPI(title="qa-orchestrator", lifespan=lifespan)
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 TASK_CREATED_TOPIC = "qa.agent.task.created"
@@ -32,7 +43,10 @@ TASK_TYPE_TO_AGENT = {
 def process_task_event(event: dict) -> None:
     task_id = event.get("task_id")
     if not task_id:
-        logger.warning("Skipping event without task_id: %s", event)
+        logger.warning("Skipping event without task_id")
+        return
+    if not runtime.claim_task(task_id):
+        logger.info("Task is cancelled or already processed", extra={"task_id": task_id})
         return
 
     task_type = event.get("task_type", "test_case_generation")
@@ -59,7 +73,7 @@ def process_task_event(event: dict) -> None:
             },
         )
     except Exception as exc:
-        logger.exception("Task processing failed for %s: %s", task_id, exc)
+        logger.exception("Task processing failed", extra={"task_id": task_id})
         runtime.publish_status(
             task_id,
             "failed",
@@ -78,14 +92,10 @@ runtime = OrchestratorRuntime(
 )
 
 
-@app.on_event("startup")
-def startup_event():
-    runtime.startup()
-
-
-@app.on_event("shutdown")
-def shutdown_event():
-    runtime.shutdown()
+@app.get("/ready")
+def ready():
+    running = runtime.consumer_thread is not None and runtime.consumer_thread.is_alive()
+    return JSONResponse({"status": "ready" if running else "unavailable"}, 200 if running else 503)
 
 
 @app.get("/health")

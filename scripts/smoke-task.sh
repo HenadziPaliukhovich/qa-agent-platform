@@ -300,6 +300,11 @@ if ! check_api_health; then
   exit 1
 fi
 
+CURL_HOME="$(mktemp -d)"
+export CURL_HOME
+trap 'rm -rf "$CURL_HOME"' EXIT
+(umask 077 && python3 "$(dirname "${BASH_SOURCE[0]}")/session.py" "$BASE_URL" >"$CURL_HOME/.curlrc")
+
 DOMAIN_ID="$(pick_domain | tail -n 1 | tr -d '\r')"
 if [ -z "$DOMAIN_ID" ]; then
   log "No active domains found, cannot run smoke test"

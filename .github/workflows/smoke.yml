@@ -27,10 +27,15 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Check for unused imports
-        run: pyflakes backend scripts tests tests_e2e
+        run: pyflakes backend scripts tests tests_e2e evals
 
       - name: Run unit tests
         run: python -m pytest
+
+      - name: Check dependencies for known vulnerabilities
+        run: |
+          pip install pip-audit
+          pip-audit -r backend/services/requirements.txt
 
   health:
     runs-on: ubuntu-latest
@@ -55,21 +60,28 @@ jobs:
           docker --version
           docker compose version
 
+      - name: Upgrade a database of the first version
+        run: bash scripts/test_upgrade.sh
+
       - name: Build and start API stack
         run: |
-          docker compose up -d --build
+          ./scripts/start-all.sh
+          ./scripts/status.sh
 
-      - name: Wait for services
+      - name: Run the user journey in a browser
         run: |
-          for port in 8001 8002 8003 8004 8005; do
-            curl -sSf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null "http://127.0.0.1:$port/health"
-            echo "Service on port $port is up"
-          done
+          pip install -r requirements-e2e.txt
+          playwright install --with-deps chromium
+          python -m pytest tests_e2e
 
-      - name: Run health checks
+      - name: Log in for the scripts
+        # The browser test changes the first password to this one.
+        run: echo "QA_PASSWORD=$(sed -n 's/^ADMIN_PASSWORD=//p' .env)-changed" >> "$GITHUB_ENV"
+
+      - name: Save the API description
         run: |
-          curl --fail "$BASE_URL/health"
-          curl --fail "$BASE_URL/openapi.json" > openapi.json
+          python scripts/session.py > "$RUNNER_TEMP/session"
+          curl --fail --config "$RUNNER_TEMP/session" "$BASE_URL/openapi.json" > openapi.json
           python3 -c 'import json, pathlib; data = json.loads(pathlib.Path("openapi.json").read_text()); print("OpenAPI paths count:", len(data.get("paths", {})))'
 
       - name: Seed default domain
@@ -83,11 +95,8 @@ jobs:
       - name: Run all task types
         run: bash scripts/test_mvp_v2_chain.sh
 
-      - name: Run the user journey in a browser
-        run: |
-          pip install -r requirements-e2e.txt
-          playwright install --with-deps chromium
-          python -m pytest tests_e2e
+      - name: Back up and restore
+        run: bash scripts/test_restore.sh
 
       - name: Collect service logs
         if: always()
@@ -122,24 +131,26 @@ jobs:
           python-version: '3.12'
 
       - name: Start the stack
-        run: docker compose up -d --build
+        run: ./scripts/start-all.sh
 
       - name: Wait for the model
         run: |
           for attempt in $(seq 120); do
-            curl -sS http://127.0.0.1:8001/api/models | grep '"default_model_installed":true' && exit 0
+            docker compose exec -T ollama ollama show llama3.2:3b > /dev/null 2>&1 && exit 0
             sleep 5
           done
           exit 1
-
-      - name: Run all task types
-        run: bash scripts/test_mvp_v2_chain.sh
 
       - name: Run the user journey in a browser
         run: |
           pip install -r requirements-e2e.txt
           playwright install --with-deps chromium
           python -m pytest tests_e2e
+
+      - name: Run all task types
+        run: |
+          export QA_PASSWORD="$(sed -n 's/^ADMIN_PASSWORD=//p' .env)-changed"
+          bash scripts/test_mvp_v2_chain.sh
 
       - name: Show logs
         if: always()

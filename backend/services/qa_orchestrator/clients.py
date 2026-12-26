@@ -7,6 +7,7 @@ import requests
 
 from backend.services.qa_orchestrator.builders import build_task_prompt
 from backend.services.qa_orchestrator.utils import get_effective_input_data
+from backend.shared.resilience import MaxRetriesExceeded, retry_with_backoff
 
 logger = logging.getLogger("qa-orchestrator")
 
@@ -17,6 +18,23 @@ RAG_SERVICE_URL = os.getenv("RAG_SERVICE_URL", "http://127.0.0.1:8005")
 
 
 MAX_QUERY_LENGTH = 2000
+
+
+def _wait_for_restart(call, *errors: type[Exception]):
+    """Repeat a call for about two minutes: a restart of another service must not cost an answer."""
+    try:
+        return retry_with_backoff(call, retries=12, max_delay=15, retryable_exceptions=errors)
+    except MaxRetriesExceeded as exc:
+        raise exc.last_error
+
+
+def _search(path: str, query: dict) -> dict:
+    def search():
+        response = requests.post(f"{RAG_SERVICE_URL}{path}", json=query, timeout=20)
+        response.raise_for_status()
+        return response.json()
+
+    return _wait_for_restart(search, requests.ConnectionError)
 
 
 def build_retrieval_query(input_data: dict[str, Any]) -> str:
@@ -45,12 +63,11 @@ def fetch_shared_knowledge(event: dict, query: str, limit: int) -> list[dict]:
         "project_id": event.get("project_id", "default-project"),
         "service_name": get_effective_input_data(event).get("service_name") or event.get("service_name"),
         "query": query,
+        "domain_id": event.get("domain_id"),
         "limit": limit,
     }
     try:
-        response = requests.post(f"{RAG_SERVICE_URL.rstrip('/')}/api/knowledge/search", json=payload, timeout=20)
-        response.raise_for_status()
-        return response.json().get("results", [])
+        return _search("/api/knowledge/search", payload).get("results", [])
     except Exception as exc:
         logger.warning("Knowledge search failed for task %s: %s", event.get("task_id"), exc)
         return []
@@ -113,6 +130,8 @@ def _build_fallback_artifact(task_type: str, input_data: dict[str, Any]) -> dict
 
 
 def _describe_gateway_error(exc: Exception) -> str:
+    if isinstance(exc, requests.ConnectionError):
+        return "The service qa_llm_gateway is not running"
     response = getattr(exc, "response", None)
     if response is None:
         return str(exc)[:300]
@@ -130,7 +149,7 @@ def call_llm_gateway(event: dict, context: list[dict] | None = None) -> dict:
     task_type = event.get("task_type", "test_case_generation")
     prompt = build_task_prompt(input_data, event.get("domain") or {}, context or [])
 
-    try:
+    def generate():
         response = requests.post(
             f"{LLM_GATEWAY_URL}/generate",
             json={
@@ -145,6 +164,9 @@ def call_llm_gateway(event: dict, context: list[dict] | None = None) -> dict:
         )
         response.raise_for_status()
         return response.json()
+
+    try:
+        return _wait_for_restart(generate, requests.ConnectionError)
     except Exception as exc:
         reason = _describe_gateway_error(exc)
         logger.warning("LLM gateway call failed for task %s: %s", event.get("task_id"), reason)
@@ -160,34 +182,31 @@ def call_llm_gateway(event: dict, context: list[dict] | None = None) -> dict:
 
 
 def persist_result(task_id: str, artifact: dict) -> None:
-    response = requests.post(
-        f"{RESULT_SERVICE_URL}/internal/results",
-        json={
-            "task_id": task_id,
-            "state": "completed",
-            "result": artifact,
-            "error": None,
-            "event_type": "qa.agent.task.completed",
-        },
-        timeout=30,
-    )
-    response.raise_for_status()
+    def save():
+        response = requests.post(
+            f"{RESULT_SERVICE_URL}/internal/results",
+            json={
+                "task_id": task_id,
+                "state": "completed",
+                "result": artifact,
+                "error": None,
+                "event_type": "qa.agent.task.completed",
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+
+    _wait_for_restart(save, requests.RequestException)
 
 
 def search_domain_context(domain_id: str, query: str, selected_context_ids: list[str] | None = None, limit: int = 5) -> list[dict]:
     try:
-        response = requests.post(
-            f"{RAG_SERVICE_URL}/api/domains/context-search",
-            json={
-                "domain_id": domain_id,
-                "query": query,
-                "selected_context_ids": selected_context_ids or [],
-                "limit": limit,
-            },
-            timeout=10,
-        )
-        response.raise_for_status()
-        return response.json().get("items", [])
+        return _search("/api/domains/context-search", {
+            "domain_id": domain_id,
+            "query": query,
+            "selected_context_ids": selected_context_ids or [],
+            "limit": limit,
+        }).get("items", [])
     except Exception as exc:
         logger.warning("Domain context search failed for domain %s: %s", domain_id, exc)
         return []

@@ -6,6 +6,16 @@ This file tracks recurring bugs, root causes, fixes, and verification notes so t
 
 ## Issue Log
 
+### 2026-12-26 — problems found while preparing 1.0
+
+- Status: fixed and verified on a running stack.
+- Area: `backend/services`, `docker-compose.yml`
+- Russian documents were indexed with the English word rules, so "лимитов" did not find "лимит". The configuration `russian` handles both languages, but its stemmer takes "лимит", "кредит" and "депозит" for verbs; `SCORES` in `qa_rag_service/app.py` corrects this.
+- A frequent word counted as much as a rare one. Fragments are now ranked by BM25 with the title of the document. With 200 documents that share many words, the right fragment was among the first five for 14 of 20 questions instead of 10, and the first for 13 instead of 7.
+- A restart of `qa_llm_gateway` turned the running task into a template, and a restart of the database left it `running` forever. The orchestrator now waits about two minutes for other services and finds unfinished tasks again.
+- `/ready` reported a broken queue after some minutes, because `bootstrap_connected()` of the Kafka client is false after it closes the first connection. A new connection is tried now.
+- How to verify: `STUB_DELAY=20`, start two tasks, restart one container after another; both tasks end as `completed` without `fallback`.
+
 ### 2026-12-26 — problems found with a real model
 
 - Status: fixed and verified with `llama3.2:3b` and `qwen2.5:3b` in Ollama.

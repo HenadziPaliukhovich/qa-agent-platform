@@ -1,8 +1,10 @@
-# Runs Ollama in a container and downloads the model on the first start:
-#   docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d --build
+# Runs Ollama in a container and downloads the model on the first start. scripts/start-all.sh adds it to
+# COMPOSE_FILE in .env.
 services:
   ollama:
     image: ollama/ollama:0.40.26
+    restart: unless-stopped
+    networks: [edge]
     volumes:
       - ollama_models:/root/.ollama
     healthcheck:
@@ -13,6 +15,7 @@ services:
 
   ollama_pull:
     image: ollama/ollama:0.40.26
+    networks: [edge]
     depends_on:
       ollama:
         condition: service_healthy

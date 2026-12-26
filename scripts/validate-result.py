@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 from pydantic import TypeAdapter
 from backend.shared.artifacts import ArtifactPayload
+from scripts.session import log_in
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8001")
 TASK_ID = os.getenv("TASK_ID")
@@ -24,6 +25,7 @@ if not TASK_ID:
     print("   or: python3 scripts/validate-result.py <task_id>", file=sys.stderr)
     sys.exit(2)
 
+log_in(BASE_URL)
 url = f"{BASE_URL}/api/tasks/{TASK_ID}/result"
 
 try:

@@ -3,9 +3,6 @@ set -euo pipefail
 
 BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 API_BASE="${API_BASE:-http://127.0.0.1:8001}"
-ORCH_BASE="${ORCH_BASE:-http://127.0.0.1:8002}"
-LLM_BASE="${LLM_BASE:-http://127.0.0.1:8003}"
-RESULT_BASE="${RESULT_BASE:-http://127.0.0.1:8004}"
 
 MODEL_PROVIDER="${MODEL_PROVIDER:-ollama}"
 # Empty: the default model of the LLM gateway.
@@ -27,6 +24,10 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+# curl reads the session from here.
+export CURL_HOME="$TMP_DIR"
+(umask 077 && python3 "$BASE_DIR/scripts/session.py" "$API_BASE" >"$CURL_HOME/.curlrc")
+
 pass() { printf "✅ %s\n" "$1"; }
 fail() { printf "❌ %s\n" "$1" >&2; exit 1; }
 info() { printf "• %s\n" "$1"; }
@@ -41,7 +42,7 @@ check_health() {
   python3 - "$body" <<'PY'
 import json, sys
 body = json.loads(sys.argv[1])
-if body.get("status") != "ok":
+if body.get("status") != "ready":
     raise SystemExit(1)
 PY
   pass "$name is healthy"
@@ -246,14 +247,8 @@ run_case() {
 main() {
   info "Starting MVP v2 chain smoke test"
   info "API_BASE=$API_BASE"
-  info "ORCH_BASE=$ORCH_BASE"
-  info "LLM_BASE=$LLM_BASE"
-  info "RESULT_BASE=$RESULT_BASE"
 
-  check_health "qa_task_api" "$API_BASE/health"
-  check_health "qa_orchestrator" "$ORCH_BASE/health"
-  check_health "qa_llm_gateway" "$LLM_BASE/health"
-  check_health "qa_result_service" "$RESULT_BASE/health"
+  check_health "qa_task_api" "$API_BASE/ready"
 
   run_case "requirements_analysis" "qa_requirement_analysis" '{
     "story_title": "Player account restore",

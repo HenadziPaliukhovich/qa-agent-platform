@@ -1,0 +1,181 @@
+[
+  {
+    "id": "analysis-purchase-en",
+    "task_type": "requirements_analysis",
+    "language": "en",
+    "input": {
+      "title": "Buy chip packs",
+      "requirement_text": "Players buy chip packs by card through PayHub. A failed payment shows a clear error. Purchases stop at the daily limit.",
+      "acceptance_criteria": ["Player can pay by card", "Purchase above the daily limit is blocked", "Chips are credited after a successful payment"]
+    },
+    "domain": {"name": "Payments", "description": "Chip purchases in the mobile app"},
+    "knowledge": [
+      {"title": "Purchase limits", "content": "The daily purchase limit is 500 EUR per player. The limit resets at 00:00 UTC. The smallest pack costs 5 EUR."},
+      {"title": "PayHub integration", "content": "PayHub confirms a payment with a webhook. Without a webhook within 30 seconds the payment has the status pending."}
+    ],
+    "cover": ["limit", "error|message", "webhook|pending|confirm|credit", "retry|duplicate|twice|double|repeat"]
+  },
+  {
+    "id": "analysis-password-en",
+    "task_type": "requirements_analysis",
+    "language": "en",
+    "input": {
+      "title": "Password reset by e-mail",
+      "requirement_text": "A user who forgot the password can request a reset link. The link should expire after some time. The new password must be strong enough. The page should load fast."
+    },
+    "domain": {},
+    "knowledge": [],
+    "cover": ["expir|some time|validity", "strong|strength|complexity", "fast|load", "unknown|not registered|invalid|exist|already used|reuse|multiple|several"]
+  },
+  {
+    "id": "analysis-withdrawal-ru",
+    "task_type": "requirements_analysis",
+    "language": "ru",
+    "input": {
+      "title": "Вывод средств на карту",
+      "requirement_text": "Игрок может вывести выигрыш на банковскую карту. Крупные суммы проверяются вручную. Игрок получает уведомление о результате.",
+      "acceptance_criteria": ["Заявку можно отменить до начала обработки", "Комиссия показывается до подтверждения"]
+    },
+    "domain": {"name": "Касса"},
+    "knowledge": [
+      {"title": "Правила вывода", "content": "Минимальная сумма вывода 10 EUR. Заявки от 1000 EUR проверяет отдел Risk в течение 24 часов. Вывод обрабатывает провайдер PayHub."}
+    ],
+    "cover": ["крупн|1000|ручн|Risk", "уведомлен", "комисси", "отмен"]
+  },
+  {
+    "id": "cases-limit-en",
+    "task_type": "test_case_generation",
+    "language": "en",
+    "input": {
+      "title": "Daily purchase limit",
+      "requirement_text": "Purchases stop when the player reaches the daily limit. The player sees how much of the limit is left.",
+      "acceptance_criteria": ["Purchase that reaches exactly the limit succeeds", "Purchase above the limit is blocked with a message", "The limit resets at midnight UTC"]
+    },
+    "domain": {"name": "Payments"},
+    "knowledge": [
+      {"title": "Purchase limits", "content": "The daily purchase limit is 500 EUR per player. The limit resets at 00:00 UTC. Packs cost 5, 20 and 100 EUR."}
+    ],
+    "cover": ["500", "50[1-9]|500[.,]0?1|5[1-9]\\d|600|above|exceed", "midnight|00:00|reset", "left|remaining", "block|message|error"]
+  },
+  {
+    "id": "cases-upload-en",
+    "task_type": "test_case_generation",
+    "language": "en",
+    "input": {
+      "title": "Upload an avatar",
+      "requirement_text": "A user uploads a profile picture. PNG and JPG are accepted, up to 5 MB. The picture is cropped to a square. The user can remove it.",
+      "acceptance_criteria": ["A picture of 5 MB is accepted", "Other formats are rejected with a message", "Removing the picture brings back the initials"]
+    },
+    "domain": {},
+    "knowledge": [],
+    "cover": ["png|jpg", "5 ?MB", "gif|pdf|bmp|txt|webp|other format|unsupported|invalid format", "remov|initials", "crop|square", "5\\.\\d|[6-9] ?MB|10 ?MB|above|larger|exceed|over"]
+  },
+  {
+    "id": "cases-promo-ru",
+    "task_type": "test_case_generation",
+    "language": "ru",
+    "input": {
+      "title": "Промокод при оплате",
+      "requirement_text": "Покупатель вводит промокод в корзине. Скидка применяется один раз и не складывается с другими скидками.",
+      "acceptance_criteria": ["Просроченный промокод отклоняется с сообщением", "Скидка видна до оплаты"]
+    },
+    "domain": {"name": "Магазин"},
+    "knowledge": [
+      {"title": "Правила промокодов", "content": "Промокод SALE15 даёт скидку 15 процентов на заказ от 2000 рублей. Срок действия промокода 30 дней."}
+    ],
+    "cover": ["просроч|истек|истёк|срок", "2000", "15", "повторно|один раз|второй раз|дважды|складыва|друг"]
+  },
+  {
+    "id": "review-purchase-en",
+    "task_type": "manual_test_case_review",
+    "language": "en",
+    "input": {
+      "title": "Card purchase test cases",
+      "requirement_text": "Players buy chip packs by card. A failed payment shows a retry message. Purchases stop at the daily limit of 500 EUR.",
+      "test_cases": "TC-1 Pay by card\n1. Open the shop\n2. Pay by card\nExpected: chips are credited\n\nTC-2 Card payment works\n1. Open the shop\n2. Pay by card\nExpected: chips are credited\n\nTC-3 Failed payment\n1. Pay and check everything\nExpected: it works correctly"
+    },
+    "domain": {"name": "Payments"},
+    "knowledge": [],
+    "cover": ["TC-3", "TC-2", "limit|500", "vague|unclear|specific|correctly|everything|generic"],
+    "filled": ["duplicates"],
+    "not_equal": {"review_score": "approved"}
+  },
+  {
+    "id": "plan-release-en",
+    "task_type": "test_plan",
+    "language": "en",
+    "input": {
+      "title": "Release 3.4",
+      "requirement_text": "New chip shop with card payments through PayHub, a redesigned lobby and a fix for the crash on app start.",
+      "platforms": "iOS 17+, Android 13+",
+      "constraints": "2 QA engineers, 5 working days, release on Friday. The PayHub sandbox is available from day 2."
+    },
+    "domain": {"name": "Mobile app"},
+    "knowledge": [],
+    "cover": ["iOS", "Android", "PayHub", "lobby", "crash", "sandbox|day 2"]
+  },
+  {
+    "id": "plan-migration-ru",
+    "task_type": "test_plan",
+    "language": "ru",
+    "input": {
+      "title": "Переход на новый сервис авторизации",
+      "requirement_text": "Все пользователи веб-кабинета переводятся на новый сервис AuthCore. Старые сессии должны завершиться, пароли не меняются.",
+      "platforms": "Chrome, Safari",
+      "constraints": "1 тестировщик, 3 рабочих дня"
+    },
+    "domain": {},
+    "knowledge": [],
+    "cover": ["AuthCore", "сесси", "парол", "Chrome", "Safari"]
+  },
+  {
+    "id": "report-release-en",
+    "task_type": "test_report",
+    "language": "en",
+    "input": {
+      "title": "Release 3.4 regression",
+      "executed_scope": ["Card purchase", "Lobby", "Login"],
+      "not_tested_scope": ["Refunds"],
+      "observed_results": {"passed": 118, "failed": 6, "blocked": 4},
+      "open_defects": ["PAY-812 high: chips are credited twice after a retry", "LOB-77 low: wrong icon in the lobby"],
+      "notes": "Refunds were not tested because the PayHub sandbox was down for two days."
+    },
+    "domain": {"name": "Payments"},
+    "knowledge": [],
+    "cover": ["PAY-812", "LOB-77", "refund", "118|128", "twice|double"],
+    "equal": {"signoff_status": "not_ready"}
+  },
+  {
+    "id": "release-blocked-en",
+    "task_type": "release_readiness",
+    "language": "en",
+    "input": {
+      "title": "Release 3.4",
+      "release_scope": ["Card purchase", "New lobby"],
+      "observed_results": {"passed": 118, "failed": 6, "blocked": 4},
+      "open_defects": ["PAY-812 high: chips are credited twice after a retry", "LOB-77 low: wrong icon in the lobby"]
+    },
+    "domain": {"name": "Payments"},
+    "knowledge": [],
+    "cover": ["PAY-812", "LOB-77"],
+    "equal": {"release_decision": "not_ready"},
+    "field_cover": {"must_fix_before_release": "PAY-812", "acceptable_known_issues": "LOB-77"}
+  },
+  {
+    "id": "release-minor-ru",
+    "task_type": "release_readiness",
+    "language": "ru",
+    "input": {
+      "title": "Релиз 2.8 веб-кабинета",
+      "release_scope": ["История операций", "Экспорт в PDF"],
+      "observed_results": {"passed": 64, "failed": 1, "blocked": 0},
+      "open_defects": ["CAB-41 low: опечатка в подсказке"],
+      "notes": "Регрессия пройдена на Chrome и Safari."
+    },
+    "domain": {},
+    "knowledge": [],
+    "cover": ["CAB-41", "64|регресси|Chrome"],
+    "equal_any": {"release_decision": ["ready", "caution"]},
+    "field_cover": {"acceptable_known_issues": "CAB-41"}
+  }
+]

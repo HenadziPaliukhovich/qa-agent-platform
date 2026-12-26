@@ -3,7 +3,7 @@ import io
 
 import pytest
 
-from backend.services.qa_task_api.export import CSV_COLUMNS, result_to_markdown, test_cases_to_csv as to_csv
+from backend.services.qa_task_api.export import CSV_COLUMNS, CSV_EXPORTS, result_to_markdown, test_cases_to_csv as to_csv
 
 
 def read_csv(test_cases: list[dict]) -> list[dict]:
@@ -81,3 +81,40 @@ def test_markdown_marks_fallback():
 def test_markdown_escapes_markup_from_the_model():
     text = result_to_markdown("task-1", {"summary": "<script>\n# Title ![x](http://example.com)"})
     assert r"\<script\> \# Title !\[x\](http://example.com)" in text
+
+
+CASE = {
+    "id": "TC-1", "title": "Pay\nby card", "preconditions": ["Signed in"], "steps": ["Open", "Pay"],
+    "expected_result": "Paid", "priority": "high", "type": "negative", "tags": ["daily limit"],
+}
+
+
+def rows_of(format, *cases):
+    return list(csv.DictReader(io.StringIO(CSV_EXPORTS[format](list(cases)))))
+
+
+def test_jira_has_one_work_item_per_test_case():
+    assert rows_of("jira", CASE) == [{
+        "Summary": "Pay by card", "Issue Type": "Task", "Priority": "High", "Labels": "negative daily-limit",
+        "Description": "*Preconditions*\n* Signed in\n\n*Steps*\n# Open\n# Pay\n\n*Expected result*\nPaid",
+    }]
+
+
+def test_testrail_uses_its_standard_fields():
+    assert rows_of("testrail", CASE) == [{
+        "Section": "QA Agent", "Title": "Pay by card", "Type": "Functional", "Priority": "High", "Preconditions": "Signed in",
+        "Steps": "1. Open\n2. Pay", "Expected Result": "Paid",
+    }]
+
+
+def test_xray_has_one_row_per_step():
+    rows = rows_of("xray", CASE, {"title": "Bare"})
+    assert [(row["Test ID"], row["Summary"], row["Action"], row["Expected Result"]) for row in rows] == [
+        ("1", "Pay by card", "Open", ""), ("1", "", "Pay", "Paid"), ("2", "Bare", "", ""),
+    ]
+
+
+@pytest.mark.parametrize("format", list(CSV_EXPORTS))
+def test_every_csv_neutralizes_formulas(format):
+    text = CSV_EXPORTS[format]([{"title": "=1+1", "steps": ["=1+1"], "expected_result": "@SUM(A1)"}])
+    assert not any(cell.startswith(("=", "@")) for row in csv.reader(io.StringIO(text)) for cell in row)
