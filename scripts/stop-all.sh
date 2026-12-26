@@ -3,6 +3,6 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-docker compose -f docker-compose.yml -f docker-compose.ollama.yml down
+docker compose down --remove-orphans
 
-echo "Stopped. Domains, documents, tasks and models are kept."
+echo "Stopped. Domains, documents, tasks, users and models are kept."

@@ -1,24 +1,10 @@
 #!/usr/bin/env bash
-set -e
+# Shows the state of the containers, whether tasks can be accepted, and the newest backup.
+set -uo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$PROJECT_DIR"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-echo "=== Docker compose ==="
-docker compose ps || true
-
-echo ""
-echo "=== Health checks ==="
-
-for item in \
-  "qa-task-api http://127.0.0.1:${CONSOLE_PORT:-8001}/health" \
-  "qa-orchestrator http://127.0.0.1:${ORCHESTRATOR_PORT:-8002}/health" \
-  "qa-llm-gateway http://127.0.0.1:${LLM_GATEWAY_PORT:-8003}/health" \
-  "qa-result-service http://127.0.0.1:${RESULT_SERVICE_PORT:-8004}/health" \
-  "qa-rag-service http://127.0.0.1:${RAG_SERVICE_PORT:-8005}/health"
-do
-  name=${item%% http*}
-  url=${item#* }
-  printf "%s -> " "$name"
-  curl -fsS "$url" || echo "not reachable"
-done
+docker compose ps --all --format 'table {{.Service}}\t{{.Status}}'
+echo
+echo "Console: $(docker compose exec -T qa_task_api python -m backend.shared.healthcheck 8001 /ready 2>&1 && echo ready)"
+echo "Newest backup: $(docker compose exec -T backup sh -c 'ls -t /backups/*.dump 2>/dev/null | head -n 1')"

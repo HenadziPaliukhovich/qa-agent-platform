@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 from pydantic import TypeAdapter
 from backend.shared.artifacts import ArtifactPayload
+from scripts.session import log_in
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8001")
 DOMAIN_ID = os.getenv("DOMAIN_ID", "11111111-1111-1111-1111-111111111111")
@@ -261,6 +262,7 @@ def validate_quality(case: dict, result: dict) -> list[str]:
 
 
 def main() -> None:
+    log_in(BASE_URL)
     overall_failed = False
     reports = []
 

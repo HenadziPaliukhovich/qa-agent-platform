@@ -2,7 +2,9 @@
 import argparse, json, sys, urllib.request
 from pathlib import Path
 
-DEFAULT_URL = "http://localhost:8005/api/knowledge/documents"
+from session import BASE_URL, log_in
+
+DEFAULT_URL = f"{BASE_URL}/api/knowledge/documents"
 EXT_TO_DOC_TYPE = {
     ".md": "markdown", ".txt": "text",
     ".json": "json", ".yaml": "openapi",
@@ -32,6 +34,7 @@ def main():
     parser.add_argument("--tag", action="append", default=[])
     parser.add_argument("--url", default=DEFAULT_URL)
     args = parser.parse_args()
+    log_in(args.url.partition("/api/")[0])
     code = 0
     for raw in args.paths:
         p = Path(raw)

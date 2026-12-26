@@ -16,7 +16,6 @@ Usage:
   scripts/docker-proxy.sh psql-tables
   scripts/docker-proxy.sh psql-query <SQL>
   scripts/docker-proxy.sh psql-describe <table>
-  scripts/docker-proxy.sh redis-ping
   scripts/docker-proxy.sh kafka-topics
   scripts/docker-proxy.sh health
   scripts/docker-proxy.sh ps
@@ -27,7 +26,6 @@ Examples:
   scripts/docker-proxy.sh psql-tables
   scripts/docker-proxy.sh psql-query "select * from domains limit 5;"
   scripts/docker-proxy.sh psql-describe domains
-  scripts/docker-proxy.sh redis-ping
   scripts/docker-proxy.sh kafka-topics
   scripts/docker-proxy.sh health
   scripts/docker-proxy.sh ps
@@ -84,32 +82,12 @@ cmd_psql_describe() {
   write_output "psql-describe-${table}" "${COMPOSE_CMD[@]}" exec -T postgres psql -U qa -d qa_agent -c "\d ${table}"
 }
 
-cmd_redis_ping() {
-  write_output "redis-ping" "${COMPOSE_CMD[@]}" exec -T redis redis-cli ping
-}
-
 cmd_kafka_topics() {
-  write_output "kafka-topics" "${COMPOSE_CMD[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:9092 --list
+  write_output "kafka-topics" "${COMPOSE_CMD[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
 }
 
 cmd_health() {
-  local file="$OUT_DIR/health.txt"
-  {
-    echo "# Generated: $(date -Iseconds)"
-    for url in \
-      http://127.0.0.1:8001/health \
-      http://127.0.0.1:8002/health \
-      http://127.0.0.1:8003/health \
-      http://127.0.0.1:8004/health \
-      http://127.0.0.1:8005/health
-    do
-      echo "## $url"
-      curl -sS "$url" || true
-      echo
-      echo
-    done
-  } > "$file" 2>&1
-  echo "$file"
+  write_output "health" "$ROOT_DIR/scripts/status.sh"
 }
 
 cmd_ps() {
@@ -137,9 +115,6 @@ main() {
     psql-describe)
       shift
       cmd_psql_describe "$@"
-      ;;
-    redis-ping)
-      cmd_redis_ping
       ;;
     kafka-topics)
       cmd_kafka_topics

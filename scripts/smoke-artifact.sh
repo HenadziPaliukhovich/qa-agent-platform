@@ -4,11 +4,17 @@ set -euo pipefail
 BASE_URL="${BASE_URL:-http://127.0.0.1:8001}"
 MODE="${MODE:-balanced}"
 MODEL_PROVIDER="${MODEL_PROVIDER:-ollama}"
-MODEL_NAME="${MODEL_NAME:-llama3}"
+# Empty: the default model of the LLM gateway.
+MODEL_NAME="${MODEL_NAME:-}"
 POLL_INTERVAL="${POLL_INTERVAL:-2}"
-MAX_ATTEMPTS="${MAX_ATTEMPTS:-30}"
+MAX_ATTEMPTS="${MAX_ATTEMPTS:-600}"
 TASK_TYPE="${1:-${TASK_TYPE:-test_plan}}"
 CLIENT_TASK_ID="task-smoke-${TASK_TYPE}-$(date +%s)"
+
+CURL_HOME="$(mktemp -d)"
+export CURL_HOME
+trap 'rm -rf "$CURL_HOME"' EXIT
+(umask 077 && python3 "$(dirname "${BASH_SOURCE[0]}")/session.py" "$BASE_URL" >"$CURL_HOME/.curlrc")
 
 create_payload() {
   case "$TASK_TYPE" in
