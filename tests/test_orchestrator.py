@@ -263,3 +263,30 @@ def test_requirement_readiness_comes_from_the_model(services, score, health):
     model_output(services, summary="ok", readiness_score=score, qa_priority="high")
     artifact = run(make_event("requirements_analysis"))
     assert (artifact["readiness_score"], artifact["qa_health"], artifact["qa_priority"]) == (score, health, "high")
+
+
+def test_entered_facts_win_over_the_model_in_a_report(services):
+    model_output(
+        services, summary="ok", tested_scope=["Glossary"], not_tested_scope=["Limits"], key_defects=["Two defects"],
+        signoff_status="ready",
+    )
+    artifact = run(make_event("test_report", input={
+        "executed_scope": ["Card purchase"], "open_defects": ["BUG-17 High: double credit"],
+    }))
+    assert artifact["tested_scope"] == ["Card purchase"]
+    assert artifact["not_tested_scope"] == []
+    assert artifact["key_defects"] == ["BUG-17 High: double credit"]
+    assert artifact["signoff_status"] == "not_ready"
+
+
+@pytest.mark.parametrize("defect, decision", [("BUG-1 critical: crash", "not_ready"), ("BUG-2 low: typo", "ready")])
+def test_open_high_defect_blocks_the_release(services, defect, decision):
+    model_output(services, summary="ok", release_decision="ready", decision_reasoning=["All passed"])
+    artifact = run(make_event("release_readiness", input={"open_defects": [defect]}))
+    assert artifact["release_decision"] == decision
+    assert artifact["decision_reasoning"][-1] == "All passed"
+
+
+def test_failed_model_makes_no_release_decision(services):
+    services.answers["/generate"] = (502, {"detail": "down"})
+    assert run(make_event("release_readiness"))["release_decision"] == "pending"

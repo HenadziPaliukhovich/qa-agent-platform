@@ -114,7 +114,7 @@ bash scripts/test_mvp_v2_chain.sh
 
 The LLM gateway supports Ollama only. Any other `model_provider` is rejected with HTTP 400. Each task type has its own instructions and a JSON schema that Ollama enforces (`backend/services/qa_llm_gateway/prompts.py`). `GET /api/models` tells whether Ollama runs and which models it has. A task without `model_name` uses the default model.
 
-The prompt contains the domain description, its instructions for the model and the best matching fragments of its documents, then of the documents for all domains. The result lists them in `used_context`. The numbers in a test report are the ones you enter, not the ones the model writes.
+The prompt contains the domain description, its instructions for the model and the best matching fragments of its documents, then of the documents for all domains. The result lists them in `used_context`. In a test report, the numbers, tested areas and defects are the ones you enter, not the ones the model writes. An open defect with the word `high`, `critical` or `blocker` always gives the status `not_ready`.
 
 When the gateway fails or the model returns nothing usable, the task still completes, but with a template. Such results have `"fallback": true` and a `fallback_reason`, both in the artifact and in the `qa.agent.task.completed` event.
 

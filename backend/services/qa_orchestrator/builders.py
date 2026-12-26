@@ -291,28 +291,55 @@ def _reported_counts(event: dict, llm_output: dict) -> dict:
     return counts
 
 
+def _entered_list(event: dict, key: str) -> list[str] | None:
+    """A list entered by the user, or None when the task has no such list."""
+    value = get_effective_input_data(event).get(key)
+    if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
+        return _normalize_text_list(value)
+    return None
+
+
+def _has_blocking_defect(event: dict) -> bool:
+    defects = _entered_list(event, "open_defects") or []
+    return any(re.search(r"\b(high|critical|blocker)\b", defect, re.IGNORECASE) for defect in defects)
+
+
 def build_test_report_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
+    # Facts entered by the user win over their retelling by the model.
+    tested_scope = _entered_list(event, "executed_scope")
+    not_tested_scope = _entered_list(event, "not_tested_scope")
+    if tested_scope is None:
+        tested_scope = _normalize_text_list(llm_output.get("tested_scope", []))
+        not_tested_scope = not_tested_scope or _normalize_text_list(llm_output.get("not_tested_scope", []))
+    signoff_status = _normalize_text(llm_output.get("signoff_status", "")) or "pending"
+
     artifact = QaTestReport(
         summary=_normalize_text(llm_output.get("summary", "")),
-        tested_scope=_normalize_text_list(llm_output.get("tested_scope", [])),
-        not_tested_scope=_normalize_text_list(llm_output.get("not_tested_scope", [])),
+        tested_scope=tested_scope,
+        not_tested_scope=not_tested_scope or [],
         pass_fail_blocked=_reported_counts(event, llm_output),
-        key_defects=_normalize_text_list(llm_output.get("key_defects", [])),
+        key_defects=_entered_list(event, "open_defects") or _normalize_text_list(llm_output.get("key_defects", [])),
         blockers=_normalize_text_list(llm_output.get("blockers", [])),
         risks=_normalize_risk_strings(llm_output.get("risks", [])),
         quality_assessment=_normalize_text(llm_output.get("quality_assessment", "")),
         recommendation=_normalize_text(llm_output.get("recommendation", "")),
-        signoff_status=_normalize_text(llm_output.get("signoff_status", "")) or "pending",
+        signoff_status="not_ready" if _has_blocking_defect(event) else signoff_status,
         generated_by=build_generated_by(provider, model_name, "test_report"),
     )
     return artifact.model_dump()
 
 
 def build_release_readiness_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
+    release_decision = _normalize_text(llm_output.get("release_decision", "")) or "pending"
+    decision_reasoning = _normalize_text_list(llm_output.get("decision_reasoning", []))
+    if release_decision != "not_ready" and _has_blocking_defect(event):
+        release_decision = "not_ready"
+        decision_reasoning.insert(0, "An open defect of high or critical severity blocks the release")
+
     artifact = QaReleaseReadinessReport(
         summary=_normalize_text(llm_output.get("summary", "")),
-        release_decision=_normalize_text(llm_output.get("release_decision", "")) or "caution",
-        decision_reasoning=_normalize_text_list(llm_output.get("decision_reasoning", [])),
+        release_decision=release_decision,
+        decision_reasoning=decision_reasoning,
         must_fix_before_release=_normalize_text_list(llm_output.get("must_fix_before_release", [])),
         acceptable_known_issues=_normalize_text_list(llm_output.get("acceptable_known_issues", [])),
         follow_up_actions=_normalize_text_list(llm_output.get("follow_up_actions", [])),
