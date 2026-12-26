@@ -9,6 +9,8 @@ from kafka import KafkaConsumer, KafkaProducer
 logger = logging.getLogger("qa-orchestrator")
 
 CONSUMER_RETRY_SECONDS = 5
+# A task that stops the service again and again must not block the queue.
+MAX_ATTEMPTS = 3
 
 
 def _decode_event(value: bytes | None):
@@ -55,6 +57,55 @@ class OrchestratorRuntime:
             logger.exception("Failed to create Kafka producer: %s", exc)
             return None
 
+    def claim_task(self, task_id: str) -> bool:
+        """Take the task for processing. False when it was cancelled, deleted or already processed."""
+        with self.get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update tasks set state = 'running', started_at = now(), updated_at = now(), attempts = attempts + 1
+                    where task_id = %s and state = 'created'
+                    """,
+                    (task_id,),
+                )
+                claimed = cur.rowcount == 1
+            conn.commit()
+        return claimed
+
+    def recover_tasks(self) -> None:
+        """Queue again what a crash or a restart left behind. The database knows the state, the queue may be empty."""
+        with self.get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "select task_id from tasks where state = 'running' and attempts >= %s", (MAX_ATTEMPTS,),
+                )
+                given_up = [row[0] for row in cur.fetchall()]
+                cur.execute("update tasks set state = 'created' where state = 'running' and attempts < %s", (MAX_ATTEMPTS,))
+                cur.execute(
+                    """
+                    select distinct on (t.created_at, t.task_id) t.task_id, e.payload
+                    from tasks t
+                    join task_events e on e.task_id = t.task_id and e.event_type = %s
+                    where t.state = 'created'
+                    order by t.created_at, t.task_id, e.created_at
+                    """,
+                    (self.task_created_topic,),
+                )
+                waiting = cur.fetchall()
+            conn.commit()
+
+        for task_id in given_up:
+            self.publish_status(
+                task_id, "failed", "qa.agent.task.failed",
+                {"error": f"The service stopped {MAX_ATTEMPTS} times while this task was running"},
+            )
+        for task_id, event in waiting:
+            # An event that is still in the queue too does no harm: only the first one can claim the task.
+            self.producer.send(self.task_created_topic, key=task_id, value=event)
+        self.producer.flush()
+        if waiting or given_up:
+            logger.info("Recovered tasks", extra={"queued_again": len(waiting), "failed": len(given_up)})
+
     def publish_status(self, task_id: str, state: str, event_type: str, extra: dict | None = None):
         payload = {"task_id": task_id, "state": state}
         if extra:
@@ -63,9 +114,16 @@ class OrchestratorRuntime:
         with self.get_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "update tasks set state = %s, updated_at = now() where task_id = %s",
-                    (state, task_id),
+                    """
+                    update tasks
+                    set state = %s, updated_at = now(), finished_at = case when %s then coalesce(finished_at, now()) end
+                    where task_id = %s and state <> 'cancelled'
+                    """,
+                    (state, state in ("completed", "failed"), task_id),
                 )
+                if not cur.rowcount:
+                    logger.info("Task was cancelled or deleted, its state is kept", extra={"task_id": task_id})
+                    return
                 cur.execute(
                     """
                     insert into task_events (event_id, task_id, event_type, payload)
@@ -102,15 +160,21 @@ class OrchestratorRuntime:
     def consume_loop(self):
         logger.info("Starting Kafka consumer loop")
 
+        recovered = False
         while not self.stop_event.is_set():
             consumer = None
             try:
                 consumer = self.create_consumer()
                 if self.producer is None:
                     self.producer = self.create_producer()
+                if not recovered:
+                    self.recover_tasks()
+                    recovered = True
                 self._consume(consumer)
             except Exception as exc:
-                logger.exception("Kafka consumer failed, retrying in %ss: %s", CONSUMER_RETRY_SECONDS, exc)
+                logger.exception("The queue or the database failed, retrying in %ss: %s", CONSUMER_RETRY_SECONDS, exc)
+                # The queue may have lost its messages.
+                recovered = False
                 self.stop_event.wait(CONSUMER_RETRY_SECONDS)
             finally:
                 if consumer is not None:
@@ -124,14 +188,13 @@ class OrchestratorRuntime:
                 if self.stop_event.is_set():
                     break
                 event = message.value
-                logger.info("Received task event: %s", event)
                 if not isinstance(event, dict):
                     logger.warning("Skipping malformed task event at offset %s", message.offset)
                     continue
-                try:
-                    self.process_task_event(event)
-                except Exception as exc:
-                    logger.exception("Unhandled error for task %s: %s", event.get("task_id"), exc)
+                logger.info("Received task event", extra={"task_id": event.get("task_id"), "task_type": event.get("task_type")})
+                # Raises only when the state of the task could not be saved. Then the loop starts again and
+                # recover_tasks finds the task as soon as the database answers.
+                self.process_task_event(event)
 
     def startup(self):
         self.producer = self.create_producer()

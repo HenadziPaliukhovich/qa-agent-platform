@@ -5,7 +5,7 @@ import requests
 
 from backend.services.qa_orchestrator import app as orchestrator
 from backend.services.qa_orchestrator import clients, handlers, runtime
-from backend.services.qa_orchestrator.builders import build_task_prompt
+from backend.services.qa_orchestrator.builders import build_task_prompt, text_lists
 from backend.services.qa_result_service.app import _validate_artifact
 
 ARTIFACT_TYPES = {
@@ -139,6 +139,7 @@ def test_prompt_accepts_story_fields():
 @pytest.fixture
 def statuses(monkeypatch):
     published = []
+    monkeypatch.setattr(orchestrator.runtime, "claim_task", lambda task_id: task_id == "task-1")
     monkeypatch.setattr(
         orchestrator.runtime, "publish_status", lambda task_id, state, topic, extra: published.append((state, extra))
     )
@@ -193,7 +194,7 @@ def test_consumer_loop_survives_errors(monkeypatch):
 
     worker = make_runtime(process)
     worker.producer = object()
-    attempts = [ConnectionError("no brokers"), Consumer([Message(None), Message({"task_id": "bad"}), Message({"task_id": "good"})])]
+    attempts = [ConnectionError("no brokers"), Consumer([Message(None), Message({"task_id": "bad"})]), Consumer([Message({"task_id": "good"})])]
 
     def create_consumer():
         attempt = attempts.pop(0)
@@ -201,10 +202,100 @@ def test_consumer_loop_survives_errors(monkeypatch):
             raise attempt
         return attempt
 
+    recoveries = []
     monkeypatch.setattr(worker, "create_consumer", create_consumer)
+    monkeypatch.setattr(worker, "recover_tasks", lambda: recoveries.append(list(processed)))
     monkeypatch.setattr(runtime, "CONSUMER_RETRY_SECONDS", 0)
     worker.consume_loop()
     assert processed == ["bad", "good"]
+    # The state of the task "bad" could not be saved, so the database is asked again for unfinished tasks.
+    assert recoveries == [[], ["bad"]]
+
+
+def test_restart_of_the_gateway_costs_no_answer(monkeypatch):
+    calls = []
+
+    def post(url, **options):
+        calls.append(url)
+        if len(calls) < 4:
+            raise requests.ConnectionError("refused")
+        return http_response(200, {"normalized_output": {"summary": "S"}})
+
+    monkeypatch.setattr(clients.requests, "post", post)
+    assert clients.call_llm_gateway(make_event())["normalized_output"] == {"summary": "S"}
+    assert len(calls) == 4
+
+
+def test_a_slow_or_failed_answer_is_not_generated_again(monkeypatch):
+    for error in (requests.ReadTimeout("slow"), http_response(504, {"detail": "Ollama timed out"})):
+        calls = []
+
+        def post(url, **options):
+            calls.append(url)
+            if isinstance(error, Exception):
+                raise error
+            return error
+
+        monkeypatch.setattr(clients.requests, "post", post)
+        assert clients.call_llm_gateway(make_event())["normalized_output"]["fallback"] is True
+        assert len(calls) == 1
+
+
+def test_cancelled_task_is_skipped(services, statuses, monkeypatch):
+    orchestrator.process_task_event({**make_event(), "task_id": "task-cancelled"})
+    assert statuses == []
+    assert "/generate" not in services.calls
+
+
+def test_tasks_left_by_a_crash_are_queued_again(db, monkeypatch):
+    worker = make_runtime(lambda event: None)
+    worker.get_conn = db
+    sent = []
+
+    class Producer:
+        def send(self, topic, key, value):
+            sent.append((topic, key, value))
+
+        def flush(self):
+            pass
+
+    worker.producer = Producer()
+    db.answer("attempts >= %s", [("task-stuck",)])
+    db.answer("select distinct on", [("task-1", {"task_id": "task-1"})])
+    worker.recover_tasks()
+    assert ("created", "task-1", {"task_id": "task-1"}) in sent
+    assert [(key, value["state"]) for topic, key, value in sent if topic == "qa.agent.task.failed"] == [("task-stuck", "failed")]
+
+
+def test_state_of_a_cancelled_task_is_not_overwritten(db):
+    worker = make_runtime(lambda event: None)
+    worker.get_conn = db
+    db.rowcount = 0
+    worker.publish_status("task-1", "completed", "topic")
+    assert db.executed("insert into task_events") == []
+
+
+def test_best_fragments_of_both_sources_are_used(services):
+    model_output(services, summary="ok")
+    services.answers["/api/domains/context-search"] = (200, {"items": [
+        {"context_file_id": "a", "title": "A", "content": "far", "score": 1.0},
+        {"context_file_id": "b", "title": "B", "content": "near", "score": 5.0},
+    ]})
+    services.answers["/api/knowledge/search"] = (200, {"results": [
+        {"document_id": "c", "title": "C", "content": "nearest", "score": 9.0},
+    ]})
+    artifact = run(make_event("requirements_analysis", domain_id="dom-1"))
+    assert [item["context_file_id"] for item in artifact["used_context"]] == ["c", "b", "a"]
+
+
+def test_knowledge_that_does_not_fit_the_model_is_left_out(services, monkeypatch):
+    model_output(services, summary="ok")
+    monkeypatch.setattr(handlers, "PROMPT_BUDGET", 400)
+    services.answers["/api/domains/context-search"] = (200, {"items": [
+        {"context_file_id": name, "title": name, "content": "limit " * 100, "score": 5.0} for name in ("a", "b", "c")
+    ]})
+    artifact = run(make_event("requirements_analysis", domain_id="dom-1"))
+    assert [item["context_file_id"] for item in artifact["used_context"]] == ["a", "b"]
 
 
 @pytest.mark.parametrize("value, event", [(b'{"a": 1}', {"a": 1}), (b"not json", None), (b"\xff", None), (None, None)])
@@ -290,3 +381,8 @@ def test_open_high_defect_blocks_the_release(services, defect, decision):
 def test_failed_model_makes_no_release_decision(services):
     services.answers["/generate"] = (502, {"detail": "down"})
     assert run(make_event("release_readiness"))["release_decision"] == "pending"
+
+
+def test_a_point_is_reported_in_one_field_only():
+    lists = text_lists({"questions": ["Is there a limit?", "Who pays?"], "gaps": ["is there a limit?", "Refund"]}, "questions", "gaps")
+    assert lists == {"questions": ["Is there a limit?", "Who pays?"], "gaps": ["Refund"]}

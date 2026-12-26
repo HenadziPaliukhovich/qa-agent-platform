@@ -1,5 +1,8 @@
+import logging
+
 from backend.services.qa_orchestrator.builders import (
     build_structured_result,
+    build_task_prompt,
     normalize_llm_output,
 )
 from backend.services.qa_orchestrator.clients import (
@@ -14,6 +17,9 @@ from backend.services.qa_orchestrator.roadmap_executor import (
     roadmap_step_to_llm_payload,
 )
 from backend.services.qa_orchestrator.utils import get_effective_input_data
+from backend.shared.tokens import PROMPT_BUDGET, estimate_tokens
+
+logger = logging.getLogger("qa-orchestrator")
 
 DEFAULT_CONTEXT_CHUNKS = 5
 MAX_CONTEXT_CHUNKS = 20
@@ -317,7 +323,7 @@ def _context_limit(event: dict) -> int:
 
 
 def _find_context(event: dict, input_data: dict) -> list[dict]:
-    """Find knowledge for the task: files of the domain first, then documents shared by all domains."""
+    """Find the fragments of the domain and shared documents that are closest to the task."""
     query = build_retrieval_query(input_data)
     if not query:
         return []
@@ -334,14 +340,29 @@ def _find_context(event: dict, input_data: dict) -> list[dict]:
             limit=limit,
         )
     # With a manual selection the user decides exactly what the model reads.
-    if not manual and len(context) < limit:
-        context = context + fetch_shared_knowledge(event, query, limit - len(context))
+    if not manual:
+        context = context + fetch_shared_knowledge(event, query, limit)
+        context = sorted(context, key=lambda item: -(item.get("score") or 0))[:limit]
     return context
+
+
+def _fit_context(event: dict, input_data: dict, context: list[dict]) -> list[dict]:
+    """Keep the best fragments that fit into the model together with the task."""
+    left = PROMPT_BUDGET - estimate_tokens(build_task_prompt(input_data, event.get("domain") or {}, []))
+    fitting = []
+    for item in context:
+        left -= estimate_tokens(f"{item.get('title')}{item.get('content')}") + 10
+        if left < 0:
+            logger.info("Knowledge was cut to fit the model", extra={"used": len(fitting), "found": len(context)})
+            break
+        fitting.append(item)
+    return fitting
 
 
 def handle_generic_task(event: dict) -> dict:
     """Run the task with the knowledge of its domain and record what was used."""
-    used_context = _find_context(event, get_effective_input_data(event))
+    input_data = get_effective_input_data(event)
+    used_context = _fit_context(event, input_data, _find_context(event, input_data))
     result = _build_handler_result(event, call_llm_gateway(event, used_context))
 
     artifact = result["artifact"]

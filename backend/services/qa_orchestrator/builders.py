@@ -214,6 +214,17 @@ def build_test_case_bundle_artifact(event: dict, llm_output: dict, provider: str
     return artifact.model_dump()
 
 
+def text_lists(llm_output: dict, *fields: str) -> dict[str, list[str]]:
+    """The lists without the points that an earlier field already has: small models repeat themselves."""
+    seen: set[str] = set()
+    lists = {}
+    for field in fields:
+        items = [item for item in _normalize_text_list(llm_output.get(field, [])) if item.lower() not in seen]
+        seen.update(item.lower() for item in items)
+        lists[field] = items
+    return lists
+
+
 def build_requirements_analysis_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
     input_data = get_effective_input_data(event)
     requirements_under_test = _normalize_text_list(llm_output.get("requirements_under_test", [])) or extract_requirements_under_test(event)
@@ -221,11 +232,9 @@ def build_requirements_analysis_artifact(event: dict, llm_output: dict, provider
     artifact = QaRequirementAnalysis(
         summary=_normalize_text(llm_output.get("summary", "")),
         requirements_under_test=requirements_under_test,
-        clarity_findings=_normalize_text_list(llm_output.get("clarity_findings", [])),
-        coverage_gaps=_normalize_text_list(llm_output.get("coverage_gaps", [])),
-        assumptions=_normalize_text_list(llm_output.get("assumptions", [])),
-        questions_for_refinement=_normalize_text_list(llm_output.get("questions_for_refinement", [])),
-        suggested_test_areas=_normalize_text_list(llm_output.get("suggested_test_areas", [])),
+        **text_lists(
+            llm_output, "clarity_findings", "questions_for_refinement", "coverage_gaps", "assumptions", "suggested_test_areas",
+        ),
         risks=_normalize_risk_strings(llm_output.get("risks", [])),
         qa_priority=_normalize_text(llm_output.get("qa_priority") or "medium"),
         readiness_score=readiness_score,
@@ -247,12 +256,10 @@ def build_requirements_analysis_artifact(event: dict, llm_output: dict, provider
 def build_test_case_review_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
     artifact = QaTestCaseReviewReport(
         summary=_normalize_text(llm_output.get("summary", "")),
-        structure_issues=_normalize_text_list(llm_output.get("structure_issues", [])),
-        clarity_issues=_normalize_text_list(llm_output.get("clarity_issues", [])),
-        coverage_issues=_normalize_text_list(llm_output.get("coverage_issues", [])),
-        duplicates=_normalize_text_list(llm_output.get("duplicates", [])),
-        missing_negative_cases=_normalize_text_list(llm_output.get("missing_negative_cases", [])),
-        improvement_actions=_normalize_text_list(llm_output.get("improvement_actions", [])),
+        **text_lists(
+            llm_output, "structure_issues", "clarity_issues", "duplicates", "missing_negative_cases", "coverage_issues",
+            "improvement_actions",
+        ),
         review_score=_normalize_text(llm_output.get("review_score", "")) or "needs_review",
         generated_by=build_generated_by(provider, model_name, "manual_test_case_review"),
     )
