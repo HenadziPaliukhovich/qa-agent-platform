@@ -59,7 +59,6 @@ COMMON_RULES = (
     "Apply the domain knowledge from the input: when it gives a limit, a rule or a name, use the exact value.",
     "Write complete, specific sentences about this feature. Do not write placeholders or generic advice.",
     "Do not repeat the same point in several fields.",
-    "Write all text in the language of the input.",
 )
 
 TASKS: dict[str, dict[str, Any]] = {
@@ -234,4 +233,7 @@ def build_prompt(task_type: str | None, task_input: str) -> str:
         *_describe(task["schema"]),
         "",
         f"Input: {task_input}",
+        "",
+        # Small models follow this only at the very end.
+        "Write every text of the answer in the language of the title and the requirement above.",
     ])
