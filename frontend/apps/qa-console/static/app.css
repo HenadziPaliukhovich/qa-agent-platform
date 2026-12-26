@@ -141,7 +141,7 @@ main:focus { outline: none; }
 .dot.warning { background: #e0a021; }
 .dot.danger { background: #dc4a40; }
 main { max-width: 1180px; padding: 28px 32px 64px; }
-#task-body > .notice + *, .notice + .result { margin-top: 20px; }
+#task-body > .notice, #result-view > .notice { margin-bottom: 20px; }
 #banner .notice { margin: 20px 32px 0; max-width: 1116px; }
 
 /* --- Page parts --- */

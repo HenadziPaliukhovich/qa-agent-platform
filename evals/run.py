@@ -15,11 +15,13 @@ import sys
 import time
 from pathlib import Path
 
+from backend.shared.grounding import numbers, texts
+
 CASES_FILE = Path(__file__).with_name("cases.json")
 
 # Not written by the model, or not part of its text.
 SERVICE_FIELDS = {
-    "schema_version", "artifact_type", "generated_by", "fallback", "fallback_reason", "domain_id", "used_context",
+    "schema_version", "artifact_type", "generated_by", "fallback", "fallback_reason", "domain_id", "used_context", "unverified",
     "source_context", "suggested_next_prompt", "qa_health", "processing_profile", "requirements_under_test",
 }
 # Fields with fixed values such as "not_ready"; they are English in every language.
@@ -28,27 +30,14 @@ CODE_FIELDS = {
     "test_levels", "priority_matrix",
 }
 PLACEHOLDERS = re.compile(r"\b(TBD|TODO|N/A|lorem|placeholder|not specified in the input|insert \w+ here)\b|\[[^\]]*\]|<[^>]*>", re.I)
-NUMBER = re.compile(r"(?<![\w.,-])\d+(?:[.,]\d+)?")
 # Defect keys and names such as PAY-812, PayHub, SALE15.
 NAME = re.compile(r"\b(?:[A-Z]{2,}-\d+|[A-Z][a-z]+[A-Z]\w*|[A-Z]{3,}\d+)\b")
 COMMON_NAMES = {"JavaScript", "MacOS", "PayPal", "MasterCard", "WiFi", "UTF8", "SHA256"}
 
 
-def texts(value, skip=frozenset()) -> list[str]:
-    if isinstance(value, dict):
-        return [text for key, item in value.items() if key not in skip for text in texts(item, skip)]
-    if isinstance(value, list):
-        return [text for item in value for text in texts(item, skip)]
-    return [str(value)] if value not in (None, "", []) else []
-
-
-def numbers(text: str) -> set[float]:
-    return {float(match.replace(",", ".")) for match in NUMBER.findall(text)}
-
-
 def allowed_numbers(source: str) -> set[float]:
     """Numbers of the input, their neighbours for boundary values, and small counts."""
-    entered = numbers(source)
+    entered = set(numbers(source))
     allowed = {float(count) for count in range(4)} | {24.0, 59.0}
     for number in entered:
         allowed |= {round(number + step, 2) for step in (0, 1, -1, 0.01, -0.01, 0.1, -0.1)}
@@ -105,7 +94,7 @@ def check(case: dict, artifact: dict) -> dict[str, dict]:
         claims = prose
     known_names = COMMON_NAMES | {name for name in NAME.findall(source)}
     without_names = NAME.sub(" ", re.sub(r"\bTC-\d+", " ", claims))
-    add("numbers", sorted(numbers(without_names) - allowed_numbers(source)))
+    add("numbers", sorted(set(numbers(without_names)) - allowed_numbers(source)))
     invented = {name for name in NAME.findall(prose) if name not in known_names and name.lower() not in source.lower()}
     add("names", sorted(name for name in invented if not re.fullmatch(r"TC-\d+", name)))
 

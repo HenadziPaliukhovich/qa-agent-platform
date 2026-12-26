@@ -268,3 +268,11 @@ def test_ready_tells_what_is_missing(client, monkeypatch):
     monkeypatch.setattr(task_api, "queue_answers", lambda: False)
     response = client.get("/ready")
     assert (response.status_code, response.json()["problems"]) == (503, ["database", "queue"])
+
+
+def test_result_fields_come_in_reading_order(client, db):
+    # The order in which jsonb returns them.
+    stored = {"risks": [], "scope_in": ["Shop"], "scope_out": [], "exit_criteria": ["Done"], "artifact_type": "qa_test_plan", "summary": "S"}
+    db.answer("from tasks t", [task_row("completed", stored)])
+    fields = list(client.get("/api/tasks/task-1").json()["result"])
+    assert fields == ["artifact_type", "summary", "scope_in", "scope_out", "exit_criteria", "risks"]

@@ -7,6 +7,7 @@ from backend.services.qa_orchestrator import app as orchestrator
 from backend.services.qa_orchestrator import clients, handlers, runtime
 from backend.services.qa_orchestrator.builders import build_task_prompt, text_lists
 from backend.services.qa_result_service.app import _validate_artifact
+from backend.shared.grounding import find_unverified
 
 ARTIFACT_TYPES = {
     "test_case_generation": "qa_test_case_bundle",
@@ -386,3 +387,12 @@ def test_failed_model_makes_no_release_decision(services):
 def test_a_point_is_reported_in_one_field_only():
     lists = text_lists({"questions": ["Is there a limit?", "Who pays?"], "gaps": ["is there a limit?", "Refund"]}, "questions", "gaps")
     assert lists == {"questions": ["Is there a limit?", "Who pays?"], "gaps": ["Refund"]}
+
+
+@pytest.mark.parametrize("task_type, answer, unverified", [
+    ("release_readiness", "Fix PAY-812 and LOB-78. 118 of 128 tests passed, 97% pass", ["LOB-78", "97"]),
+    ("test_case_generation", "TC-001: pay 501 EUR, see PAY-812", []),
+])
+def test_invented_keys_and_numbers_are_named(task_type, answer, unverified):
+    sources = [{"open_defects": ["PAY-812 high: credited twice"], "observed_results": {"passed": 118, "failed": 10}}, None]
+    assert find_unverified(task_type, {"summary": answer, "fallback_reason": "ABC-1"}, sources) == unverified

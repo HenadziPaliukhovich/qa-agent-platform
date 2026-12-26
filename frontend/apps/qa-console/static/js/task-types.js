@@ -120,7 +120,7 @@ export function asText(value) {
 // Shown elsewhere on the page or not meant for people.
 export const HIDDEN_RESULT_FIELDS = new Set([
   'schema_version', 'artifact_type', 'summary', 'generated_by', 'fallback', 'fallback_reason',
-  'domain_id', 'used_context', 'test_cases', 'source_context', 'coverage', 'qa_health',
+  'domain_id', 'used_context', 'unverified', 'test_cases', 'source_context', 'coverage', 'qa_health',
 ]);
 
 export const CHOICES = {

@@ -4,14 +4,14 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-export COMPOSE_PROJECT_NAME=qa-upgrade-test COMPOSE_FILE=docker-compose.yml
+export COMPOSE_PROJECT_NAME=qa-upgrade-test COMPOSE_FILE=docker-compose.yml POSTGRES_PASSWORD=qa
 BACKUP_PATH="$(mktemp -d)"
 export BACKUP_PATH
 trap 'docker compose down --volumes >/dev/null 2>&1; docker run --rm -v "$BACKUP_PATH:/b" postgres:16 find /b -mindepth 1 -delete; rmdir "$BACKUP_PATH"' EXIT
 
 sql() { docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -qtA -U qa -d qa_agent "$@"; }
 
-POSTGRES_PASSWORD=qa docker compose up -d --wait postgres
+docker compose up -d --wait postgres
 {
   echo "create table schema_migrations (version varchar(255) primary key, applied_at timestamptz not null default now());"
   cat infra/postgres/init.sql infra/postgres/001_domain_thin_slice.sql infra/postgres/migrations/001_domains.sql

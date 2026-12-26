@@ -17,6 +17,7 @@ from backend.services.qa_orchestrator.roadmap_executor import (
     roadmap_step_to_llm_payload,
 )
 from backend.services.qa_orchestrator.utils import get_effective_input_data
+from backend.shared.grounding import find_unverified
 from backend.shared.tokens import PROMPT_BUDGET, estimate_tokens
 
 logger = logging.getLogger("qa-orchestrator")
@@ -366,6 +367,9 @@ def handle_generic_task(event: dict) -> dict:
     result = _build_handler_result(event, call_llm_gateway(event, used_context))
 
     artifact = result["artifact"]
+    if not artifact.get("fallback"):
+        sources = [input_data, event.get("domain"), [[item.get("title"), item.get("content")] for item in used_context]]
+        artifact["unverified"] = find_unverified(event.get("task_type", ""), artifact, sources)
     artifact["used_context"] = [
         {
             "context_file_id": item.get("context_file_id") or item.get("document_id") or "",

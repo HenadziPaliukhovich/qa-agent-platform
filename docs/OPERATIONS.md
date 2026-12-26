@@ -87,7 +87,7 @@ By default everything is kept. `RETENTION_DAYS=180` deletes, once a day, finishe
 
 | What you see | What to do |
 |---|---|
-| "The model is not ready" at the top | `docker compose logs ollama_pull`. The download needs access to `ollama.com` |
+| "Model is being downloaded" does not go away | `docker compose logs ollama_pull`. The download needs access to `ollama.com` |
 | `db_migrate`: the database does not accept the password | `.env` was lost or replaced. Restore it, or [change the password](#change-a-password) with `docker compose exec postgres`, which needs none |
 | Answers stop in the middle or ignore documents | Raise `OLLAMA_NUM_CTX`, or choose fewer documents |
 | The disk is full | `docker system df`, `du -sh backups`, `docker compose exec ollama ollama list` |

@@ -68,6 +68,14 @@ function drawResult(result) {
   `;
 }
 
+/** What the platform could not find in the input or the documents, until an editor removes it. */
+function drawUnverified(result) {
+  const { unverified = [], used_context, source_context, generated_by, domain_id, ...rest } = result;
+  const text = JSON.stringify(rest);
+  const left = unverified.filter(item => text.includes(item));
+  return left.length ? html`<div class="notice warning" id="unverified">${icon('warning')}<div><strong>Check these:</strong> ${left.join(', ')}. The task and the documents do not contain them, the model may have invented them.</div></div>` : '';
+}
+
 function drawKnowledge(result) {
   const used = result?.used_context || [];
   return html`<div class="card" id="used-context">
@@ -259,7 +267,7 @@ export async function taskView(root, page) {
       ${isUsable() ? html`
         ${isLead ? html`<button type="button" class="button ${task.approved_by ? '' : 'primary'}" data-action="approval">${task.approved_by ? 'Withdraw approval' : html`${icon('check')}Approve`}</button>` : ''}
         <button type="button" class="button" data-action="edit">${icon('edit')}Edit</button>
-        <button type="button" class="button" data-action="copy">${icon('copy')}Copy<span class="not-mobile"> as Markdown</span></button>
+        <button type="button" class="button" data-action="copy">${icon('copy')}<span>Copy<span class="not-mobile"> as Markdown</span></span></button>
         <details class="menu"><summary class="button">${icon('download')}Export</summary><div class="menu-items">
           <a href="${path}/export?format=markdown" download>Markdown</a>
           ${cases ? html`
@@ -311,7 +319,7 @@ export async function taskView(root, page) {
     }
     if (tab === 'input') show(body, drawInput(task));
     else if (!isFinal(task.state)) show(body, drawProgress());
-    else show(body, html`${drawProblem()}<div id="result-view" class="${task.result?.fallback ? 'template' : ''}">${task.result ? html`${drawResult(task.result)}${drawKnowledge(task.result)}` : ''}</div>`);
+    else show(body, html`${drawProblem()}<div id="result-view" class="${task.result?.fallback ? 'template' : ''}">${task.result ? html`${drawUnverified(task.result)}${drawResult(task.result)}${drawKnowledge(task.result)}` : ''}</div>`);
   }
 
   function draw() {

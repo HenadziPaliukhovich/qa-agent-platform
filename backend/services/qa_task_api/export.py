@@ -19,6 +19,7 @@ _METADATA_FIELDS = {
     "fallback_reason",
     "domain_id",
     "used_context",
+    "unverified",
     "test_cases",
 }
 

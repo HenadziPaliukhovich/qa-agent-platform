@@ -25,7 +25,7 @@ from backend.services.qa_task_api.db import get_conn
 from backend.services.qa_task_api.export import CSV_EXPORTS, result_to_markdown
 from backend.services.qa_task_api.limits import BodyLimitMiddleware, SecurityHeadersMiddleware
 from backend.shared import VERSION
-from backend.shared.artifacts import ArtifactPayload
+from backend.shared.artifacts import ArtifactPayload, in_reading_order
 from backend.shared.logs import AccessLogMiddleware
 from backend.shared.tokens import PROMPT_BUDGET, estimate_tokens
 
@@ -657,7 +657,7 @@ def _serialize_task(row) -> dict:
         task[key] = task[key].isoformat() if task[key] else None
     task["selected_context_ids"] = _safe_json_load(task["selected_context_ids"]) or []
     task["input"] = _safe_json_load(task["input"]) or {}
-    task["result"] = _safe_json_load(task["result"])
+    task["result"] = in_reading_order(_safe_json_load(task["result"]))
     return task
 
 
@@ -860,7 +860,8 @@ def delete_task(task_id: str, request: Request):
 
 # Written by the platform, so an editor cannot change them.
 FIXED_RESULT_FIELDS = (
-    "schema_version", "artifact_type", "generated_by", "fallback", "fallback_reason", "domain_id", "used_context", "source_context",
+    "schema_version", "artifact_type", "generated_by", "fallback", "fallback_reason", "domain_id", "used_context", "unverified",
+    "source_context",
 )
 
 
@@ -955,7 +956,7 @@ def list_versions(task_id: str):
         "versions": [
             {
                 "version": row[0], "created_at": row[1].isoformat(), "created_by": row[2], "note": row[3] or "",
-                "current": row[4], "result": _safe_json_load(row[5]), "approved_by": row[6],
+                "current": row[4], "result": in_reading_order(_safe_json_load(row[5])), "approved_by": row[6],
             }
             for row in rows
         ],
@@ -1039,7 +1040,7 @@ def _get_stored_task_or_404(task_id: str) -> tuple[str, dict, dict | None]:
 
     if not row:
         raise HTTPException(status_code=404, detail="Task not found")
-    return row[0], _safe_json_load(row[1]) or {}, _safe_json_load(row[2])
+    return row[0], _safe_json_load(row[1]) or {}, in_reading_order(_safe_json_load(row[2]))
 
 
 @app.get("/api/tasks/{task_id}/export")
