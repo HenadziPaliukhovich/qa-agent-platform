@@ -70,6 +70,8 @@ def run_task(page: Page) -> str:
     expect(page.locator("#result-state")).to_have_text("completed")
     expect(result.get_by_text("fallback", exact=True)).to_have_count(0)
     expect(result.get_by_text("Summary", exact=True)).to_be_visible()
+    summary = result.locator(".item", has=page.get_by_text("Summary", exact=True)).inner_text()
+    assert re.search(r"\b(the|is|are|of|for)\b", summary), f"not in English: {summary}"
     return result.inner_text()
 
 

@@ -168,7 +168,8 @@ def test_risks_are_asked_with_a_description():
 @pytest.mark.parametrize("text, language", [
     ("Игрок платит картой через PayHub", "Russian"),
     ("Гравець платить карткою і отримує фішки", "Ukrainian"),
-    ("Player pays by card", "the language of the title and the requirement above"),
+    ("Player pays by card", "English"),
+    ("Spieler zahlt mit Karte für Chips", "the language of the title and the requirement above"),
 ])
 def test_prompt_names_the_answer_language(text, language):
     prompt = build_prompt("test_plan", f"TITLE:\n{text}\n\nADDITIONAL DOMAIN CONTEXT:\nEnglish rules, правила")

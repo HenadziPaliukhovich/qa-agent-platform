@@ -223,11 +223,13 @@ def _describe(schema: dict[str, Any], indent: str = "") -> list[str]:
 
 
 def _answer_language(task_input: str) -> str:
-    """Name the language when the alphabet shows it: small models otherwise pick a random one."""
+    """Name the language when the letters show it: small models otherwise pick a random one."""
     task_text = task_input.split("ADDITIONAL DOMAIN CONTEXT:")[0].lower()
     cyrillic = len(re.findall("[а-яёіїєґ]", task_text))
     if cyrillic * 2 > len(re.findall("[a-z]", task_text)):
         return "Ukrainian" if re.search("[іїєґ]", task_text) else "Russian"
+    if not re.search("[ß-ÿœāăąćčďđēęěğīıłńňőřśşšťūůűźżž]", task_text):
+        return "English"
     return "the language of the title and the requirement above"
 
 

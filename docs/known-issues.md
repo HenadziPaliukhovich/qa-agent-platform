@@ -14,7 +14,7 @@ This file tracks recurring bugs, root causes, fixes, and verification notes so t
 - Documents were not found: the domain search needed every word of the task in one fragment, and the shared search looked only at the service `qa-platform`. Now any word matches and the best fragments win.
 - Only two task types used the domain knowledge, and none used the domain description or profile. Now all six do.
 - Short or partly empty answers: Ollama now gets a JSON schema for each task type, with minimum and maximum list sizes.
-- The answer had a random language: the prompt now names it for Cyrillic input and asks for it at the very end.
+- The answer had a random language: the prompt now names it at the very end when the letters of the task show it (Russian, Ukrainian, otherwise English for plain Latin letters).
 - Answers without a GPU took longer than the timeout of 4 minutes. The limit is now 30 minutes.
 - Kafka was reported as unhealthy on a busy computer, because its health check started a JVM. It is now a port check.
 - How to verify: `TASK_TIMEOUT_SECONDS=1800 python -m pytest tests_e2e` against the stack from `docker-compose.ollama.yml`.
