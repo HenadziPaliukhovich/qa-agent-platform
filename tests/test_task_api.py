@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timezone
 
+import psycopg
 import pytest
 import requests
 from fastapi.testclient import TestClient
@@ -276,3 +277,26 @@ def test_result_fields_come_in_reading_order(client, db):
     db.answer("from tasks t", [task_row("completed", stored)])
     fields = list(client.get("/api/tasks/task-1").json()["result"])
     assert fields == ["artifact_type", "summary", "scope_in", "scope_out", "exit_criteria", "risks"]
+
+
+def test_task_with_a_long_domain_description_is_refused(client, db):
+    db.answer("from domains", [("dom-1", "Payments", "payments", "Chips", "active", [], NOW, NOW)])
+    db.answer("from domain_profiles", [("Rules " * 5000, {}, {})])
+    response = create(client, domain_id="dom-1")
+    assert response.status_code == 413
+    assert "description of the domain" in response.json()["detail"]["error"]["message"]
+    assert db.executed("insert into tasks") == [] and task_api.producer.sent == []
+
+
+def test_a_retry_keeps_the_changed_story(client, db):
+    assert client.patch("/api/tasks/task-1", json={"story": " PAY-2  Refund "}).json()["story"] == "PAY-2 Refund"
+    assert db.executed("jsonb_set(input_json, '{story}'") == [("PAY-2 Refund", "PAY-2 Refund", "task-1")]
+
+
+def test_text_that_the_database_refuses_is_explained(client, monkeypatch):
+    def refuse():
+        raise psycopg.DataError("PostgreSQL text fields cannot contain NUL (0x00) bytes")
+
+    monkeypatch.setattr(task_api, "get_conn", refuse)
+    response = client.get("/api/tasks?q=%00")
+    assert (response.status_code, response.json()["detail"]["error"]["code"]) == (400, "invalid_text")

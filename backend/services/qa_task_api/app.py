@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from kafka import KafkaProducer
+import psycopg
 from sse_starlette.sse import EventSourceResponse
 import requests
 
@@ -26,6 +27,7 @@ from backend.services.qa_task_api.export import CSV_EXPORTS, result_to_markdown
 from backend.services.qa_task_api.limits import BodyLimitMiddleware, SecurityHeadersMiddleware
 from backend.shared import VERSION
 from backend.shared.artifacts import ArtifactPayload, in_reading_order
+from backend.shared.errors import refuse_text
 from backend.shared.logs import AccessLogMiddleware
 from backend.shared.tokens import PROMPT_BUDGET, estimate_tokens
 
@@ -47,6 +49,7 @@ app.add_middleware(auth.AuthMiddleware)
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(AccessLogMiddleware)
+app.add_exception_handler(psycopg.DataError, refuse_text)
 app.include_router(auth.router)
 
 
@@ -506,14 +509,20 @@ def create_task(req: TaskCreateRequest, request: Request):
     return _submit_task(req, current_user(request))
 
 
-def _check_input_size(input_data: dict) -> None:
+def _domain_size(domain: dict) -> int:
+    texts = {name: value for name, value in domain.items() if name != "retrieval_policy" and value}
+    return estimate_tokens(json.dumps(texts, ensure_ascii=False))
+
+
+def _check_input_size(input_data: dict, domain: dict | None = None) -> None:
     """The model silently loses the beginning of a text that does not fit, so such a task is not accepted."""
-    size = estimate_tokens(json.dumps(input_data, ensure_ascii=False))
+    size = estimate_tokens(json.dumps(input_data, ensure_ascii=False)) + (_domain_size(domain) if domain else 0)
     if size > PROMPT_BUDGET:
         raise api_error(
             413, "input_too_long",
-            f"The text is too long for the model: about {size} tokens of {PROMPT_BUDGET}. "
-            "Split it into several tasks, or raise OLLAMA_NUM_CTX.",
+            f"The text{' together with the description of the domain' if domain else ''} is too long for the model: "
+            f"about {size} tokens of {PROMPT_BUDGET}. "
+            f"{'Shorten one of them' if domain else 'Split it into several tasks'}, or raise OLLAMA_NUM_CTX.",
             tokens=size, limit=PROMPT_BUDGET,
         )
 
@@ -555,6 +564,8 @@ def _submit_task(req: TaskCreateRequest, user: dict, retry_of: str | None = None
     with get_conn() as conn:
         with conn.cursor() as cur:
             event["domain"] = _validate_task_domain_context(cur, req)
+            if event["domain"]:
+                _check_input_size(req.input, event["domain"])
             cur.execute(
                 """
                 insert into tasks (task_id, project_id, domain_id, task_type, state, input_json, approval_required, context_scope, selected_context_ids, story, parent_task_id, created_by)
@@ -802,7 +813,15 @@ def update_task(task_id: str, req: TaskUpdateRequest):
     story = " ".join((req.story or "").split()) or None
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("update tasks set story = %s, updated_at = now() where task_id = %s", (story, task_id))
+            # The stored request too, because a retry repeats it.
+            cur.execute(
+                """
+                update tasks set story = %s, updated_at = now(),
+                  input_json = jsonb_set(input_json, '{story}', coalesce(to_jsonb(%s::text), 'null'))
+                where task_id = %s
+                """,
+                (story, story, task_id),
+            )
             if not cur.rowcount:
                 raise HTTPException(status_code=404, detail="Task not found")
         conn.commit()
