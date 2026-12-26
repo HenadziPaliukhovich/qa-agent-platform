@@ -20,6 +20,8 @@ backup() {
   # Under another name until it is complete and readable.
   pg_dump -Fc -f "$file.part"
   pg_restore --list "$file.part" >/dev/null
+  # The person who owns the folder has to read the copy for a restore.
+  chown --reference="$DIR" "$file.part"
   mv "$file.part" "$file"
   log "saved $(basename "$file"), $(stat -c %s "$file") bytes"
   ls -t "$DIR"/qa-*.dump | tail -n "+$((KEEP + 1))" | xargs -r rm --
