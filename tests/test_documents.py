@@ -1,12 +1,15 @@
 import io
+import sys
 import zipfile
 
 import pytest
 from docx import Document
+from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
+from backend.services.qa_rag_service import app as rag_service
 from backend.services.qa_rag_service import documents
 from backend.services.qa_rag_service.app import chunk_text
 from backend.services.qa_rag_service.documents import DocumentError, extract_text
@@ -112,3 +115,80 @@ def test_fragments_repeat_the_heading_of_their_section():
 def test_a_long_line_is_split():
     chunks = chunk_text("word " * 2000)
     assert len(chunks) > 5 and max(map(len, chunks)) <= 1500
+
+
+def changed_archive(data: bytes, name: str, old: bytes, new: bytes) -> bytes:
+    """The Office file with one replacement in one of its parts."""
+    result = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as target:
+        for item in source.namelist():
+            content = source.read(item)
+            if item == name:
+                assert old in content
+                content = content.replace(old, new, 1)
+            target.writestr(item, content)
+    return result.getvalue()
+
+
+def test_one_stray_cell_does_not_make_a_million_rows():
+    book = Workbook()
+    book.active.title = "Limits"
+    book.active["A1"], book.active["A2"], book.active["XFD1048576"] = "Limit", "500 EUR", "x"
+    assert documents.extract_text_safely("limits.xlsx", saved(book)) == "# Limits\n\nLimit\nLimit: 500 EUR\nx"
+
+
+def test_a_wrong_size_in_a_sheet_hides_no_rows():
+    book = Workbook()
+    for row in (("ID", "Title"), ("TC-1", "Pay")):
+        book.active.append(row)
+    data = changed_archive(saved(book), "xl/worksheets/sheet1.xml", b'ref="A1:B2"', b'ref="A1"')
+    assert "ID: TC-1 | Title: Pay" in extract_text("cases.xlsx", data)
+
+
+def test_a_long_column_name_is_not_repeated_without_a_limit(monkeypatch):
+    monkeypatch.setattr(documents, "MAX_TEXT_LENGTH", 10_000)
+    lines = documents._table([["name " * 200], *(["1"] for _ in range(1000))])
+    assert len(lines) < 20
+
+
+def test_files_that_need_too_much_are_given_up(monkeypatch):
+    monkeypatch.setattr(documents, "READ_TIMEOUT_SECONDS", 11)
+    with pytest.raises(DocumentError, match="could not be read in"):
+        documents.extract_text_safely("page.html", b"<script " * 200_000)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems do not limit the memory of a process")
+def test_files_that_need_too_much_memory_are_given_up():
+    document = Document()
+    document.add_table(rows=1, cols=1).rows[0].cells[0].text = "x"
+    data = changed_archive(saved(document), "word/document.xml", b"<w:tcPr>", b'<w:tcPr><w:gridSpan w:val="300000000"/>')
+    with pytest.raises(DocumentError, match="too much memory"):
+        documents.extract_text_safely("table.docx", data)
+
+
+def test_the_separate_process_explains_errors_and_keeps_the_text():
+    assert documents.extract_text_safely("Правила.TXT", "Лимит 500 EUR".encode("cp1251")) == "Лимит 500 EUR"
+    with pytest.raises(DocumentError, match="Save the document as DOCX"):
+        documents.extract_text_safely("old.doc", b"x")
+
+
+@pytest.fixture
+def rag(db, monkeypatch):
+    monkeypatch.setattr(rag_service, "get_conn", db)
+    return TestClient(rag_service.app)
+
+
+def test_a_newer_version_of_a_document_is_not_overwritten(rag, db):
+    db.answer("update knowledge_documents", [])
+    db.answer("select version from knowledge_documents", [(3,)])
+    body = {"title": "Limits", "content": "x", "base_version": 2}
+    response = rag.put("/api/knowledge/documents/doc-1", json=body)
+    assert (response.status_code, response.json()["detail"]["error"]["code"]) == (409, "version_conflict")
+    assert db.executed("version = coalesce(%s, version)")[0][-1] == 2
+
+    db.answer("select domain_id, status", [("dom-1", "active")])
+    db.answer("update domain_context_files", [])
+    db.answer("select context_file_id", [("ctx-1", "dom-1", "Limits", None, "text/plain", None, [], 3, "active", None, None, "y")])
+    response = rag.put("/api/domains/dom-1/context-files/ctx-1", json={"title": "Limits", "raw_content": "x", "base_version": 2})
+    assert (response.status_code, response.json()["detail"]["error"]["code"]) == (409, "version_conflict")
+    assert not db.executed("delete from")

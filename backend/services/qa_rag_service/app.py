@@ -9,11 +9,13 @@ from fastapi import FastAPI, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 import psycopg
 
-from backend.services.qa_rag_service.documents import MAX_FILE_BYTES, MAX_TEXT_LENGTH, DocumentError, extract_text
+from backend.services.qa_rag_service.documents import MAX_FILE_BYTES, MAX_TEXT_LENGTH, DocumentError, extract_text_safely
+from backend.shared.errors import refuse_text
 from backend.shared.logs import AccessLogMiddleware
 
 app = FastAPI(title="qa-rag-service")
 app.add_middleware(AccessLogMiddleware)
+app.add_exception_handler(psycopg.DataError, refuse_text)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://qa:qa@127.0.0.1:5432/qa_agent")
 
@@ -31,6 +33,11 @@ class KnowledgeDocumentCreate(BaseModel):
     source: Optional[str] = "qa-console"
     tags: list[str] = Field(default_factory=list, max_length=50)
     content: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
+
+
+class KnowledgeDocumentUpdate(KnowledgeDocumentCreate):
+    # The version that was edited: a newer one is not overwritten.
+    base_version: Optional[int] = None
 
 
 class KnowledgeSearchRequest(BaseModel):
@@ -53,7 +60,7 @@ class DomainContextFileCreate(BaseModel):
 
 
 class DomainContextFileUpdate(DomainContextFileCreate):
-    pass
+    base_version: Optional[int] = None
 
 
 class DomainContextSearchRequest(BaseModel):
@@ -268,23 +275,27 @@ def create_document(payload: KnowledgeDocumentCreate, x_user_id: Optional[str] =
 
 
 @app.put('/api/knowledge/documents/{document_id}')
-def update_document(document_id: str, payload: KnowledgeDocumentCreate, x_user_id: Optional[str] = Header(default=None)):
+def update_document(document_id: str, payload: KnowledgeDocumentUpdate, x_user_id: Optional[str] = Header(default=None)):
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 update knowledge_documents
                 set title = %s, tags = %s::jsonb, raw_content = %s, file_name = %s, updated_by = %s, version = version + 1, updated_at = now()
-                where document_id = %s and project_id = %s
+                where document_id = %s and project_id = %s and version = coalesce(%s, version)
                 returning service_name, doc_type, version
                 """,
                 (
                     payload.title, json.dumps(normalize_tags(payload.tags)), payload.content, payload.file_name, x_user_id,
-                    document_id, payload.project_id,
+                    document_id, payload.project_id, payload.base_version,
                 ),
             )
             row = cur.fetchone()
             if not row:
+                cur.execute('select version from knowledge_documents where document_id = %s and project_id = %s', (document_id, payload.project_id))
+                current = cur.fetchone()
+                if current:
+                    raise version_conflict(current[0])
                 raise HTTPException(status_code=404, detail={'error': 'document_not_found', 'document_id': document_id})
             chunk_count = _store_shared_chunks(cur, document_id, payload.title, row[0], row[1], payload.content)
         conn.commit()
@@ -292,11 +303,16 @@ def update_document(document_id: str, payload: KnowledgeDocumentCreate, x_user_i
     return {'status': 'stored', 'document_id': document_id, 'title': payload.title, 'version': row[2], 'chunk_count': chunk_count}
 
 
+def version_conflict(version: int) -> HTTPException:
+    message = f'Version {version} was saved in the meantime. Copy your text, open the document again and repeat your change'
+    return HTTPException(status_code=409, detail={'error': {'code': 'version_conflict', 'message': message, 'details': {'version': version}}})
+
+
 def _read_upload(file: UploadFile) -> tuple[str, str]:
     """Return the name of the file and its text."""
     name = PurePath((file.filename or 'document').replace('\\', '/')).name[:500]
     try:
-        return name, extract_text(name, file.file.read(MAX_FILE_BYTES + 1))
+        return name, extract_text_safely(name, file.file.read(MAX_FILE_BYTES + 1))
     except DocumentError as error:
         raise HTTPException(
             status_code=422, detail={'error': {'code': 'document_not_readable', 'message': f'{name}: {error}', 'details': {}}},
@@ -318,7 +334,7 @@ def upload_document(file: UploadFile, replace_id: Optional[str] = None, x_user_i
         return create_document(KnowledgeDocumentCreate(title=PurePath(name).stem or name, file_name=name, content=text), x_user_id)
     current = get_document(replace_id)['document']
     return update_document(
-        replace_id, KnowledgeDocumentCreate(title=current['title'], tags=current['tags'], file_name=name, content=text), x_user_id,
+        replace_id, KnowledgeDocumentUpdate(title=current['title'], tags=current['tags'], file_name=name, content=text), x_user_id,
     )
 
 
@@ -642,7 +658,7 @@ def update_domain_context_file(
                     updated_by = %s,
                     version = version + 1,
                     updated_at = now()
-                where domain_id = %s and context_file_id = %s and status = 'active'
+                where domain_id = %s and context_file_id = %s and status = 'active' and version = coalesce(%s, version)
                 returning context_file_id, domain_id, title, file_name, content_type, source, tags, version, status, created_at, updated_at
                 """,
                 (
@@ -655,10 +671,14 @@ def update_domain_context_file(
                     x_user_id,
                     domain_id,
                     context_file_id,
+                    payload.base_version,
                 ),
             )
             row = cur.fetchone()
             if not row:
+                current = get_domain_context_file_or_404(cur, domain_id, context_file_id)
+                if current[8] == 'active':
+                    raise version_conflict(current[7])
                 raise HTTPException(status_code=409, detail={'error': {'code': 'context_file_deleted', 'message': 'This document was deleted', 'details': {}}})
             chunk_count = replace_domain_context_chunks(cur, domain_id, context_file_id, payload.title, payload.content_type, payload.raw_content)
         conn.commit()
