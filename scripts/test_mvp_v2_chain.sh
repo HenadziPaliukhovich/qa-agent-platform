@@ -315,7 +315,7 @@ main() {
     },
     "open_defects": [
       {
-        "id": "PHOEN-4560",
+        "id": "BUG-101",
         "severity": "high",
         "summary": "Restore fails after reinstall on Android"
       }
