@@ -62,13 +62,28 @@ COMMON_RULES = (
     "Do not repeat the same point in several fields.",
 )
 
+# In the language of the answer: small models copy words of the rules into it.
+_ANALYSIS_CHECKLIST = {
+    "Russian": (
+        "Проверь эти пункты и сообщи, что требование оставляет открытым: сообщения об ошибках, повторное или одновременное "
+        "действие, обрыв соединения, неверные или неизвестные данные, точные лимиты, отмена, уведомления."
+    ),
+    "Ukrainian": (
+        "Перевір ці пункти й повідом, що вимога лишає відкритим: повідомлення про помилки, повторна або одночасна дія, "
+        "обрив з'єднання, неправильні або невідомі дані, точні ліміти, скасування, сповіщення."
+    ),
+    "English": (
+        "Go through these points and report what the requirement leaves open: error messages, a repeated or parallel "
+        "action, an interrupted connection, invalid or unknown data, exact limits, cancellation, notifications."
+    ),
+}
+
 TASKS: dict[str, dict[str, Any]] = {
     "requirements_analysis": {
         "role": "You are a QA lead reviewing a requirement before refinement.",
+        "checklist": _ANALYSIS_CHECKLIST,
         "rules": (
             "Look for ambiguity, missing behaviour, missing limits, negative and edge cases.",
-            "Go through these points and report what the requirement leaves open: error messages, a repeated or parallel "
-            "action, an interrupted connection, invalid or unknown data, exact limits, cancellation, notifications.",
             "Every gap and every question is about a different point.",
             "When information is missing, report it as a finding, a gap or a question. Do not fill it with a guess.",
             "Do not report something as missing when the domain knowledge already defines it.",
@@ -246,11 +261,13 @@ _LANGUAGE_NOTES = {
 
 def build_prompt(task_type: str | None, task_input: str) -> str:
     task, language = get_task(task_type), _answer_language(task_input)
+    checklist = task.get("checklist", {})
+    rules = [*task["rules"], *COMMON_RULES, *([checklist.get(language, checklist["English"])] if checklist else [])]
     return "\n".join([
         task["role"],
         "",
         "Rules:",
-        *(f"- {rule}" for rule in (*task["rules"], *COMMON_RULES)),
+        *(f"- {rule}" for rule in rules),
         "",
         "Answer with one JSON object with these fields:",
         *_describe(task["schema"]),

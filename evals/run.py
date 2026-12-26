@@ -29,6 +29,8 @@ CODE_FIELDS = {
     "id", "priority", "type", "signoff_status", "release_decision", "review_score", "qa_priority", "readiness_score",
     "test_levels", "priority_matrix",
 }
+# The platform adds them to the risks in English.
+SEVERITIES = {"low", "medium", "high", "critical"}
 PLACEHOLDERS = re.compile(r"\b(TBD|TODO|N/A|lorem|placeholder|not specified in the input|insert \w+ here)\b|\[[^\]]*\]|<[^>]*>", re.I)
 # Defect keys and names such as PAY-812, PayHub, SALE15.
 NAME = re.compile(r"\b(?:[A-Z]{2,}-\d+|[A-Z][a-z]+[A-Z]\w*|[A-Z]{3,}\d+)\b")
@@ -41,7 +43,12 @@ def allowed_numbers(source: str) -> set[float]:
     allowed = {float(count) for count in range(4)} | {24.0, 59.0}
     for number in entered:
         allowed |= {round(number + step, 2) for step in (0, 1, -1, 0.01, -0.01, 0.1, -0.1)}
-    # Sums and differences: "128 executed", "12 left".
+    # Sums and differences: "128 executed", "12 left", three packs together.
+    if len(entered) <= 10:
+        sums = {0.0}
+        for number in entered:
+            sums |= {round(total + number, 2) for total in sums}
+        allowed |= sums
     allowed |= {round(a + b, 2) for a in entered for b in entered} | {round(abs(a - b), 2) for a in entered for b in entered}
     allowed.add(round(sum(entered), 2))
     return allowed
@@ -79,7 +86,7 @@ def check(case: dict, artifact: dict) -> dict[str, dict]:
     in_language = share > 0.75 if case["language"] == "ru" else share < 0.01
     # English words in a Russian text, except those of the input.
     foreign = {
-        word for word in re.findall(r"[a-z]{4,}", prose.lower()) if word not in source.lower()
+        word for word in re.findall(r"[a-z]{4,}", prose.lower()) if word not in source.lower() and word not in SEVERITIES
     } if case["language"] == "ru" else set()
     other_letters = re.findall(r"[\u3040-\u9fff\u0600-\u06ff]", prose)
     problems = [f"English words: {', '.join(sorted(foreign))}"] if foreign else []
