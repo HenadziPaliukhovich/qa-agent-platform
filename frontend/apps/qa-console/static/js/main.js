@@ -100,11 +100,14 @@ async function openRoute() {
       isOpen: () => current === view_state,
       // Keeps the address in step with filters without opening the view again.
       setQuery: params => {
+        // A slow view may ask for this after another one was opened.
+        if (current !== view_state) return;
         const text = params.toString();
         view_state.hash = path + (text ? `?${text}` : '');
         history.replaceState(null, '', `#/${view_state.hash}`);
       },
     });
+    if (current !== view_state) return;
     document.title = `${main.querySelector('h1')?.textContent || 'Work'} · QA Agent Console`;
   } catch (error) {
     if (current !== view_state) return;

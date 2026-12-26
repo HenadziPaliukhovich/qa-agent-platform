@@ -1,5 +1,5 @@
 import { api, uploadFile } from '../api.js';
-import { go, shell } from '../main.js';
+import { go, reload, shell } from '../main.js';
 import { TASK_TYPES, asText, fieldTitle } from '../task-types.js';
 import { html, onAction, onSubmit, reportError, show, splitBy, toast } from '../ui.js';
 import { createDomain } from './domains.js';
@@ -207,7 +207,7 @@ export async function newTaskView(root, page) {
 
   onAction(root, {
     example: () => { values = { ...TASK_TYPES[type].example }; drawFields(values); saveDraft(); },
-    domain: async () => { if (await createDomain(domains)) { saveDraft(); await newTaskView(root, page); } },
+    domain: async () => { if (await createDomain(domains)) { saveDraft(); await reload(); } },
   });
   // Ctrl or Cmd with Enter runs the task from any field.
   form.addEventListener('keydown', event => {

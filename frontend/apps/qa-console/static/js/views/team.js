@@ -1,4 +1,5 @@
 import { api, session } from '../api.js';
+import { reload } from '../main.js';
 import { confirmDialog, copyText, formatDate, html, icon, onAction, onSubmit, openDialog, show, toast } from '../ui.js';
 
 const ROLE_HELP = 'A lead also approves results, archives domains, deletes tasks and manages the team.';
@@ -63,7 +64,7 @@ export async function teamView(root) {
       `, (dialog, close) => onSubmit(dialog.querySelector('form'), async data => close(await api('/api/users', 'POST', Object.fromEntries(data)))));
       if (!created) return;
       await showTemporaryPassword(created);
-      await teamView(root);
+      await reload();
     },
     reset: async button => {
       const user = byId(button.dataset.id);
@@ -74,7 +75,7 @@ export async function teamView(root) {
       const user = byId(button.dataset.id);
       if (user.active && !await confirmDialog('Remove access?', `${user.display_name} will be logged out and cannot log in. Tasks and documents stay.`, 'Remove access')) return;
       await api(`/api/users/${user.user_id}`, 'PATCH', { active: !user.active });
-      await teamView(root);
+      await reload();
     },
   });
 }

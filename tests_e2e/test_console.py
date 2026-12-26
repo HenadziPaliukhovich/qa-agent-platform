@@ -15,7 +15,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests_e2e.conftest import BASE_URL, choose_password, log_in
+from tests_e2e.conftest import ADMIN, BASE_URL, CHANGED_PASSWORD, choose_password, log_in
 
 TASK_TIMEOUT_MS = float(os.getenv("TASK_TIMEOUT_SECONDS", "60")) * 1000
 
@@ -316,6 +316,41 @@ def test_member_works_but_does_not_approve(page: Page, new_page):
     expect(row).to_contain_text("no access")
     open_view(member, "Domains")
     expect(member.locator("#login-form")).to_be_visible()
+    row.get_by_role("button", name="Give access back").click()
+    expect(row.get_by_role("button", name="Remove access")).to_be_visible()
+
+
+def test_first_document_belongs_to_the_domain_created_with_it(new_page):
+    page = new_page()
+    log_in(page, ADMIN, CHANGED_PASSWORD)
+    # As on the first start, when there is no domain yet.
+    page.route("**/api/domains?status=active", lambda route: route.fulfill(json={"domains": []}))
+    page.route("**/api/knowledge/documents", lambda route: route.fulfill(json={"documents": []}))
+    open_view(page, "Knowledge")
+    page.get_by_role("button", name="Create a domain").click()
+    page.unroute("**/api/domains?status=active")
+    name = f"First {SUFFIX}"
+    form = page.locator("#domain-form")
+    form.get_by_label("Name").fill(name)
+    form.get_by_role("button", name="Create domain").click()
+    expect(page.locator("#scope option:checked")).to_have_text(name)
+    add_document(page, "First rules", LIMIT_RULE, name)
+
+
+def test_a_slow_page_does_not_change_the_address_of_the_next_one(page: Page):
+    open_view(page, "Account")
+    page.evaluate("""() => {
+        const send = window.fetch;
+        window.fetch = async (path, options) => {
+            if (path === "/api/domains") await new Promise(resolve => setTimeout(resolve, 500));
+            return send(path, options);
+        };
+    }""")
+    open_view(page, "Work")
+    open_view(page, "Account")
+    page.wait_for_timeout(1000)
+    expect(page).to_have_url(re.compile("#/account$"))
+    page.reload()
 
 
 def test_task_is_cancelled_and_deleted(page: Page):

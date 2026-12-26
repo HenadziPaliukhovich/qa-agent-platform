@@ -1,4 +1,5 @@
 import { api, uploadFile } from '../api.js';
+import { reload } from '../main.js';
 import { confirmDialog, formatDate, html, icon, onAction, onSubmit, openDialog, plural, reportError, show, splitBy, toast } from '../ui.js';
 import { createDomain } from './domains.js';
 
@@ -113,7 +114,7 @@ export async function knowledgeView(root, page) {
       });
       onSubmit(form, async data => {
         const text = data.get('raw_content');
-        const common = { title: data.get('title').trim(), tags: splitBy(data.get('tags'), ','), file_name: file?.file_name || null };
+        const common = { title: data.get('title').trim(), tags: splitBy(data.get('tags'), ','), file_name: file?.file_name || null, ...(file && { base_version: file.version }) };
         await api(id ? `${documentsPath()}/${id}` : documentsPath(), id ? 'PUT' : 'POST', isShared()
           ? { ...common, content: text }
           : { ...common, raw_content: text, content_type: file?.content_type || 'text/plain' });
@@ -172,8 +173,9 @@ export async function knowledgeView(root, page) {
       button.addEventListener('click', () => uploads.replaceChildren());
       uploads.append(button);
     }
-    if (files.length > failed) toast(`${plural(files.length - failed, 'file')} added.`, 'success');
+    // The new list first: the next upload looks there for files with the same name.
     if (page.isOpen()) await loadDocuments();
+    if (files.length > failed) toast(`${plural(files.length - failed, 'file')} added.`, 'success');
   }
 
   function trySearch() {
@@ -222,7 +224,7 @@ export async function knowledgeView(root, page) {
     write: () => editDocument(null),
     edit: button => editDocument(button.dataset.id),
     try: trySearch,
-    domain: async () => { if (await createDomain(domains)) await knowledgeView(root, page); },
+    domain: async () => { if (await createDomain(domains)) await reload(); },
     delete: async button => {
       const file = documents.find(item => item.id === button.dataset.id);
       if (!await confirmDialog('Delete this document?', `The model will no longer read “${file.title}”${isShared() ? ' in any domain' : ''}. Finished tasks do not change.`, 'Delete')) return;
