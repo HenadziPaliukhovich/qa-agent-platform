@@ -54,3 +54,6 @@ smoke-task.log
 
 # Database copies
 backups/
+
+# Answers of evaluation runs
+evals/results/
