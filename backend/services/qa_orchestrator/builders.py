@@ -1,3 +1,4 @@
+import json
 import re
 from typing import Any
 
@@ -65,122 +66,58 @@ def extract_requirements_under_test(event: dict) -> list[str]:
     return deduped
 
 
-def build_requirements_analysis_prompt(input_data: dict, llm_context: dict) -> str:
-    title = _normalize_text(str(input_data.get("title") or input_data.get("story_title") or ""))
-    requirement_text = _normalize_text(
-        str(
-            input_data.get("requirement_text")
-            or input_data.get("requirements")
-            or input_data.get("text")
-            or input_data.get("summary")
-            or input_data.get("story")
-            or input_data.get("story_description")
-            or input_data.get("description")
-            or ""
-        )
-    )
-    acceptance_criteria = input_data.get("acceptance_criteria", [])
-    domain_name = _normalize_text(str(input_data.get("domain_name", "")))
-    domain_summary = _normalize_text(str(input_data.get("domain_summary", "")))
-    domain_risk_focus = input_data.get("domain_risk_focus", [])
-    knowledge_context = [
-        *(input_data.get("domain_context") or []),
-        *(llm_context.get("knowledge_context") or []),
+# Input fields that are not part of the task text itself.
+_TECHNICAL_INPUT_KEYS = {"domain_id", "domain_context", "debug_context", "analysis_handoff"}
+_TITLE_KEYS = ("title", "story_title")
+_REQUIREMENT_KEYS = ("requirement_text", "requirements", "text", "summary", "story", "story_description", "description")
+
+
+def _render_value(value: Any) -> str:
+    if isinstance(value, list):
+        return "\n".join(f"- {text}" for text in map(_render_value, value) if text)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    # Line breaks are kept: pasted test cases and lists need them.
+    return "" if value is None else str(value).strip()
+
+
+def _section(name: str, value: Any) -> str:
+    text = _render_value(value)
+    return f"{name}:\n{text}" if text else ""
+
+
+def build_task_prompt(input_data: dict, domain: dict, context: list[dict]) -> str:
+    """Describe the task to the model: domain, task input and the found domain knowledge."""
+    used_keys = set(_TECHNICAL_INPUT_KEYS)
+
+    def take_first(keys: tuple[str, ...]) -> Any:
+        key = next((key for key in keys if input_data.get(key)), None)
+        used_keys.add(key)
+        return input_data.get(key) if key else None
+
+    policy = domain.get("prompt_policy") or {}
+    sections = [
+        _section("DOMAIN NAME", domain.get("name")),
+        _section("DOMAIN SUMMARY", [domain.get("description"), domain.get("business_scope")]),
+        _section("DOMAIN INSTRUCTIONS", [
+            value if key == "instructions" else f"{key}: {_render_value(value)}" for key, value in policy.items()
+        ]),
+        _section("TITLE", take_first(_TITLE_KEYS)),
+        _section("REQUIREMENT TEXT", take_first(_REQUIREMENT_KEYS)),
     ]
+    for key, value in input_data.items():
+        if key not in used_keys:
+            sections.append(_section(key.replace("_", " ").upper(), value))
 
-    ac_block = "\n".join(
-        f"- {_normalize_text(item)}"
-        for item in acceptance_criteria
-        if isinstance(item, str) and _normalize_text(item)
-    ) or "- None provided"
-
-    risk_focus_block = "\n".join(
-        f"- {_normalize_text(item)}"
-        for item in domain_risk_focus
-        if isinstance(item, str) and _normalize_text(item)
-    ) or "- None provided"
-
-    context_parts: list[str] = []
-    for item in knowledge_context:
-        if not isinstance(item, dict):
-            continue
-        content = _normalize_text(str(item.get("content", "")))
-        if not content:
-            continue
-        context_title = _normalize_text(str(item.get("title", ""))) or "Untitled context"
-        context_parts.append(f"Context title: {context_title}\nContext content:\n{content}")
-    context_block = "\n\n".join(context_parts) or "No additional domain context provided."
-
-    return f'''You are a senior QA analyst.
-
-Your task is to analyze requirements and return a STRICT JSON object for a qa_requirement_analysis artifact.
-
-IMPORTANT CONSTRAINTS:
-1. Use only information explicitly present in:
-   - requirement text
-   - acceptance criteria
-   - provided domain context
-2. Do NOT invent business rules, limits, values, actors, statuses, third-party systems, or domain details that are not present in the input.
-3. If information is missing, record it as:
-   - clarity_findings
-   - coverage_gaps
-   - questions_for_refinement
-   Do NOT fill missing details with guesses.
-4. Domain-specific thinking is allowed ONLY when grounded in the provided domain summary, risk focus, or context.
-5. Return only one valid JSON object. No markdown. No explanations.
-
-ANALYSIS HEURISTICS:
-- Identify vague or non-testable wording.
-- Identify missing boundaries, rules, or validation criteria.
-- Identify missing negative, failure, alternate, or edge scenarios.
-- Identify steps mentioned in the requirement text but not clearly covered by acceptance criteria.
-- Use assumptions sparingly. Assumptions must be cautious, minimal, and clearly derived from the input. Never use assumptions to invent hidden business logic.
-
-REQUIRED JSON SHAPE:
-{{
-  "summary": "string",
-  "requirements_under_test": ["string"],
-  "clarity_findings": ["string"],
-  "coverage_gaps": ["string"],
-  "assumptions": ["string"],
-  "questions_for_refinement": ["string"],
-  "suggested_test_areas": ["string"],
-  "risks": ["string"]
-}}
-
-FIELD RULES:
-- summary: REQUIRED. Always populate it with 1-3 sentences, concise and grounded in the input. Never leave summary empty.
-- In summary, explicitly mention the main business flow or domain terms from the input when present, such as deposit, withdrawal, bonus, limit, payment method, balance, or error handling.
-- requirements_under_test: 3-10 concrete requirements or requirement units suitable for later test-case mapping.
-- clarity_findings: specific ambiguities, not generic statements.
-- coverage_gaps: only genuinely missing scenarios or rules.
-- assumptions: minimal and cautious; if possible, keep this short.
-- questions_for_refinement: concrete questions that help remove ambiguity.
-- suggested_test_areas: high-level test design areas based on the input.
-- risks: QA or product risks caused by ambiguity, missing rules, or incomplete coverage.
-- Do not leave arrays empty. If information is insufficient, add grounded statements about missing detail instead of inventing facts.
-
-DOMAIN NAME:
-{domain_name or "Not provided"}
-
-DOMAIN SUMMARY:
-{domain_summary or "Not provided"}
-
-DOMAIN RISK FOCUS:
-{risk_focus_block}
-
-TITLE:
-{title or "Not provided"}
-
-REQUIREMENT TEXT:
-{requirement_text or "Not provided"}
-
-ACCEPTANCE CRITERIA:
-{ac_block}
-
-ADDITIONAL DOMAIN CONTEXT:
-{context_block}
-'''.strip()
+    knowledge = [
+        f"Context title: {item.get('title') or 'Untitled context'}\nContext content:\n{str(item['content']).strip()}"
+        for item in context
+        if item.get("content")
+    ]
+    sections.append(
+        "ADDITIONAL DOMAIN CONTEXT:\n" + ("\n\n".join(knowledge) or "No additional domain context provided.")
+    )
+    return "\n\n".join(section for section in sections if section)
 
 
 def normalize_llm_output(raw_output: Any, event: dict, llm_response: Any) -> dict:
@@ -280,6 +217,7 @@ def build_test_case_bundle_artifact(event: dict, llm_output: dict, provider: str
 def build_requirements_analysis_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
     input_data = get_effective_input_data(event)
     requirements_under_test = _normalize_text_list(llm_output.get("requirements_under_test", [])) or extract_requirements_under_test(event)
+    readiness_score = llm_output.get("readiness_score", 50)
     artifact = QaRequirementAnalysis(
         summary=_normalize_text(llm_output.get("summary", "")),
         requirements_under_test=requirements_under_test,
@@ -289,6 +227,9 @@ def build_requirements_analysis_artifact(event: dict, llm_output: dict, provider
         questions_for_refinement=_normalize_text_list(llm_output.get("questions_for_refinement", [])),
         suggested_test_areas=_normalize_text_list(llm_output.get("suggested_test_areas", [])),
         risks=_normalize_risk_strings(llm_output.get("risks", [])),
+        qa_priority=_normalize_text(llm_output.get("qa_priority") or "medium"),
+        readiness_score=readiness_score,
+        qa_health="green" if readiness_score >= 80 else "yellow" if readiness_score >= 50 else "red",
         source_context={
             "story_id": _normalize_text(str(input_data.get("story_id", ""))),
             "jira_key": _normalize_text(str(input_data.get("jira_key", ""))),
@@ -331,9 +272,23 @@ def build_test_plan_artifact(event: dict, llm_output: dict, provider: str, model
         entry_criteria=_normalize_text_list(llm_output.get("entry_criteria", [])),
         exit_criteria=_normalize_text_list(llm_output.get("exit_criteria", [])),
         staffing_notes=_normalize_text_list(llm_output.get("staffing_notes", [])),
+        risks=_normalize_risk_strings(llm_output.get("risks", [])),
         generated_by=build_generated_by(provider, model_name, "test_plan"),
     )
     return artifact.model_dump()
+
+
+def _reported_counts(event: dict, llm_output: dict) -> dict:
+    """Numbers entered by the user win over the numbers copied by the model."""
+    input_data = get_effective_input_data(event)
+    counts = llm_output.get("pass_fail_blocked")
+    counts = dict(counts) if isinstance(counts, dict) else {}
+    entered = input_data.get("observed_results")
+    if isinstance(entered, dict):
+        for key in ("passed", "failed", "blocked"):
+            if isinstance(entered.get(key), int):
+                counts[key] = entered[key]
+    return counts
 
 
 def build_test_report_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
@@ -341,7 +296,7 @@ def build_test_report_artifact(event: dict, llm_output: dict, provider: str, mod
         summary=_normalize_text(llm_output.get("summary", "")),
         tested_scope=_normalize_text_list(llm_output.get("tested_scope", [])),
         not_tested_scope=_normalize_text_list(llm_output.get("not_tested_scope", [])),
-        pass_fail_blocked=llm_output.get("pass_fail_blocked", {}) if isinstance(llm_output.get("pass_fail_blocked", {}), dict) else {},
+        pass_fail_blocked=_reported_counts(event, llm_output),
         key_defects=_normalize_text_list(llm_output.get("key_defects", [])),
         blockers=_normalize_text_list(llm_output.get("blockers", [])),
         risks=_normalize_risk_strings(llm_output.get("risks", [])),

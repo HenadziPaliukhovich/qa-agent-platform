@@ -5,74 +5,58 @@ from typing import Any
 
 import requests
 
-from backend.services.qa_orchestrator.builders import build_requirements_analysis_prompt
+from backend.services.qa_orchestrator.builders import build_task_prompt
 from backend.services.qa_orchestrator.utils import get_effective_input_data
 
 logger = logging.getLogger("qa-orchestrator")
 
 LLM_GATEWAY_URL = os.getenv("LLM_GATEWAY_URL", "http://127.0.0.1:8003")
 RESULT_SERVICE_URL = os.getenv("RESULT_SERVICE_URL", "http://127.0.0.1:8004")
-LLM_GATEWAY_TIMEOUT_SECONDS = float(os.getenv("LLM_GATEWAY_TIMEOUT_SECONDS", "270"))
+LLM_GATEWAY_TIMEOUT_SECONDS = float(os.getenv("LLM_GATEWAY_TIMEOUT_SECONDS", "1260"))
 RAG_SERVICE_URL = os.getenv("RAG_SERVICE_URL", "http://127.0.0.1:8005")
 
 
-def build_rag_query(input_data: dict[str, Any]) -> str:
+MAX_QUERY_LENGTH = 2000
+
+
+def build_retrieval_query(input_data: dict[str, Any]) -> str:
+    """Collect the text of the task input, whatever fields this task type has."""
     parts: list[str] = []
-    for key in [
-        "text",
-        "story",
-        "story_title",
-        "story_description",
-        "service_name",
-        "architecture_context",
-    ]:
-        value = input_data.get(key)
-        if isinstance(value, str) and value.strip():
+
+    def collect(value: Any) -> None:
+        if isinstance(value, str):
             parts.append(value.strip())
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
 
-    acceptance_criteria = input_data.get("acceptance_criteria")
-    if isinstance(acceptance_criteria, list):
-        parts.extend(item.strip() for item in acceptance_criteria if isinstance(item, str) and item.strip())
-
-    related_docs = input_data.get("related_docs")
-    if isinstance(related_docs, list):
-        parts.extend(item.strip() for item in related_docs if isinstance(item, str) and item.strip())
-
-    return "\n".join(parts[:20]).strip()
+    for key, value in input_data.items():
+        if key != "domain_id":
+            collect(value)
+    return "\n".join(part for part in parts if part)[:MAX_QUERY_LENGTH]
 
 
-def fetch_rag_context(event: dict, input_data: dict | None = None) -> list[dict]:
-    input_data = input_data or get_effective_input_data(event)
-
-    query = (
-        input_data.get("summary")
-        or input_data.get("description")
-        or input_data.get("requirements")
-        or build_rag_query(input_data)
-        or json.dumps(input_data, ensure_ascii=False)
-    )
-    if not query:
-        return []
-
+def fetch_shared_knowledge(event: dict, query: str, limit: int) -> list[dict]:
+    """Search the documents that belong to no domain."""
     payload = {
         "project_id": event.get("project_id", "default-project"),
-        "service_name": input_data.get("service_name") or event.get("service_name") or "qa-platform",
-        "query": str(query),
-        "limit": 5,
+        "service_name": get_effective_input_data(event).get("service_name") or event.get("service_name"),
+        "query": query,
+        "limit": limit,
     }
-
-    search_url = RAG_SERVICE_URL.rstrip("/") + "/api/knowledge/search"
     try:
-        response = requests.post(search_url, json=payload, timeout=20)
+        response = requests.post(f"{RAG_SERVICE_URL.rstrip('/')}/api/knowledge/search", json=payload, timeout=20)
         response.raise_for_status()
-        data = response.json()
-        return data.get("results", [])
+        return response.json().get("results", [])
     except Exception as exc:
-        logger.warning("RAG lookup failed for task %s: %s", event.get("task_id"), exc)
+        logger.warning("Knowledge search failed for task %s: %s", event.get("task_id"), exc)
         return []
 
 
-def _build_fallback_artifact(task_type: str, input_data: dict[str, Any], llm_context: dict[str, Any]) -> dict[str, Any]:
+def _build_fallback_artifact(task_type: str, input_data: dict[str, Any]) -> dict[str, Any]:
     title = input_data.get("title") or input_data.get("story_title") or "Untitled task"
     description = input_data.get("description") or input_data.get("story_description") or ""
     domain_id = input_data.get("domain_id")
@@ -114,7 +98,6 @@ def _build_fallback_artifact(task_type: str, input_data: dict[str, Any], llm_con
                 "Domain context was limited because the LLM gateway was unavailable.",
                 f"Domain binding should be verified for domain_id={domain_id}" if domain_id else "Domain binding was not provided.",
             ],
-            "debug_context": llm_context.get("debug_context", {}),
             "fallback": True,
         }
 
@@ -125,7 +108,6 @@ def _build_fallback_artifact(task_type: str, input_data: dict[str, Any], llm_con
             "description": description,
             "domain_id": domain_id,
         },
-        "debug_context": llm_context.get("debug_context", {}),
         "fallback": True,
     }
 
@@ -143,44 +125,10 @@ def _describe_gateway_error(exc: Exception) -> str:
     return f"HTTP {response.status_code}: {detail}"[:300]
 
 
-def call_llm_gateway(event: dict) -> dict:
+def call_llm_gateway(event: dict, context: list[dict] | None = None) -> dict:
     input_data = get_effective_input_data(event)
     task_type = event.get("task_type", "test_case_generation")
-
-    rag_results = fetch_rag_context(event, input_data)
-    llm_context = dict(input_data)
-    llm_context["knowledge_context"] = [
-        {
-            "title": item.get("title"),
-            "service_name": item.get("service_name"),
-            "content": item.get("content"),
-        }
-        for item in rag_results
-    ]
-    llm_context["debug_context"] = {
-        "rag_titles": [item.get("title") for item in rag_results if item.get("title")],
-        "rag_count": len(rag_results),
-    }
-
-    logger.info(
-        "RAG context for task %s: chunks=%s titles=%s previews=%s",
-        event.get("task_id"),
-        len(llm_context["knowledge_context"]),
-        [chunk.get("title") for chunk in llm_context["knowledge_context"]],
-        [(chunk.get("content") or "")[:120] for chunk in llm_context["knowledge_context"]],
-    )
-
-    if task_type == "requirements_analysis":
-        prompt = build_requirements_analysis_prompt(input_data, llm_context)
-    else:
-        prompt = json.dumps(
-            {
-                "task_input": input_data,
-                "knowledge_context": llm_context["knowledge_context"],
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+    prompt = build_task_prompt(input_data, event.get("domain") or {}, context or [])
 
     try:
         response = requests.post(
@@ -190,7 +138,6 @@ def call_llm_gateway(event: dict) -> dict:
                 "prompt": prompt,
                 "task_id": event.get("task_id"),
                 "task_type": task_type,
-                "context": llm_context,
                 "provider": event.get("model_provider"),
                 "model_name": event.get("model_name"),
             },
@@ -208,7 +155,7 @@ def call_llm_gateway(event: dict) -> dict:
                 "message": "LLM gateway call failed, produced deterministic fallback artifact.",
             },
             "fallback_reason": f"llm_gateway_error: {reason}",
-            "normalized_output": _build_fallback_artifact(task_type, input_data, llm_context),
+            "normalized_output": _build_fallback_artifact(task_type, input_data),
         }
 
 
@@ -226,6 +173,7 @@ def persist_result(task_id: str, artifact: dict) -> None:
     )
     response.raise_for_status()
 
+
 def search_domain_context(domain_id: str, query: str, selected_context_ids: list[str] | None = None, limit: int = 5) -> list[dict]:
     try:
         response = requests.post(
@@ -239,8 +187,7 @@ def search_domain_context(domain_id: str, query: str, selected_context_ids: list
             timeout=10,
         )
         response.raise_for_status()
-        data = response.json()
-        return data.get("items", [])
-    except Exception:
+        return response.json().get("items", [])
+    except Exception as exc:
+        logger.warning("Domain context search failed for domain %s: %s", domain_id, exc)
         return []
-

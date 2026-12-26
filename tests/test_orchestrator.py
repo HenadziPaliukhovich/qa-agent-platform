@@ -5,7 +5,7 @@ import requests
 
 from backend.services.qa_orchestrator import app as orchestrator
 from backend.services.qa_orchestrator import clients, handlers, runtime
-from backend.services.qa_orchestrator.builders import build_requirements_analysis_prompt
+from backend.services.qa_orchestrator.builders import build_task_prompt
 from backend.services.qa_result_service.app import _validate_artifact
 
 ARTIFACT_TYPES = {
@@ -106,7 +106,7 @@ def test_empty_report_does_not_claim_passed_tests(services):
     assert artifact["pass_fail_blocked"] == {"passed": 0, "failed": 0, "blocked": 0}
 
 
-@pytest.mark.parametrize("task_type", ["requirements_analysis", "test_report"])
+@pytest.mark.parametrize("task_type", ["requirements_analysis", "test_plan", "test_report"])
 def test_risk_severity_is_rendered_once(services, task_type):
     model_output(services, summary="ok", risks=[{"title": "Outage", "severity": "high", "description": "No failover"}])
     assert run(make_event(task_type))["risks"] == ["Outage (high): No failover"]
@@ -130,8 +130,8 @@ def test_knowledge_search_results_reach_the_prompt(services):
     assert "Refund rules" in services.calls["/generate"]["prompt"]
 
 
-def test_requirements_prompt_accepts_story_fields():
-    prompt = build_requirements_analysis_prompt({"story_title": "Restore", "story_description": "After reinstall"}, {})
+def test_prompt_accepts_story_fields():
+    prompt = build_task_prompt({"story_title": "Restore", "story_description": "After reinstall"}, {}, [])
     assert "TITLE:\nRestore" in prompt
     assert "REQUIREMENT TEXT:\nAfter reinstall" in prompt
 
@@ -214,3 +214,52 @@ def test_decode_event(value, event):
 
 def test_unknown_task_type_uses_generic_handler():
     assert orchestrator.get_task_handler("something") is handlers.handle_generic_task
+
+
+@pytest.mark.parametrize("task_type", ARTIFACT_TYPES)
+def test_every_task_type_uses_domain_and_shared_knowledge(services, task_type):
+    model_output(services, summary="ok", test_cases=[{"title": "Pay"}])
+    services.answers["/api/domains/context-search"] = (200, {"items": [
+        {"context_file_id": "ctx-1", "chunk_id": "c-1", "chunk_index": 0, "title": "Limits", "content": "Five per day"},
+    ]})
+    services.answers["/api/knowledge/search"] = (200, {"results": [
+        {"document_id": "doc-1", "chunk_id": "c-2", "chunk_index": 1, "title": "Glossary", "content": "Refund rules"},
+    ]})
+    artifact = run(make_event(task_type, domain_id="dom-1", domain={
+        "name": "Payments", "business_scope": "Chip packs", "prompt_policy": {"instructions": "Check both platforms"},
+    }))
+    prompt = services.calls["/generate"]["prompt"]
+    for text in ("Payments", "Chip packs", "Check both platforms", "User pays by card", "Five per day", "Refund rules"):
+        assert text in prompt
+    assert [item["context_file_id"] for item in artifact["used_context"]] == ["ctx-1", "doc-1"]
+    assert artifact["domain_id"] == "dom-1"
+
+
+def test_knowledge_search_has_no_invented_service_name(services):
+    run(make_event())
+    assert services.calls["/api/knowledge/search"]["service_name"] is None
+
+
+def test_manual_selection_excludes_shared_knowledge(services):
+    run(make_event(domain_id="dom-1", context_scope="manual_selection", selected_context_ids=["ctx-1"]))
+    assert services.calls["/api/domains/context-search"]["selected_context_ids"] == ["ctx-1"]
+    assert "/api/knowledge/search" not in services.calls
+
+
+@pytest.mark.parametrize("value, limit", [(3, 3), (500, 20), ("many", 5), (None, 5)])
+def test_retrieval_policy_limits_the_context(services, value, limit):
+    run(make_event(domain_id="dom-1", domain={"retrieval_policy": {"max_chunks": value}}))
+    assert services.calls["/api/domains/context-search"]["limit"] == limit
+
+
+def test_entered_test_counts_win_over_the_model(services):
+    model_output(services, summary="ok", pass_fail_blocked={"passed": 1, "failed": 9, "blocked": 5})
+    artifact = run(make_event("test_report", input={"observed_results": {"passed": 41, "failed": 4}}))
+    assert artifact["pass_fail_blocked"] == {"passed": 41, "failed": 4, "blocked": 5}
+
+
+@pytest.mark.parametrize("score, health", [(85, "green"), (60, "yellow"), (20, "red")])
+def test_requirement_readiness_comes_from_the_model(services, score, health):
+    model_output(services, summary="ok", readiness_score=score, qa_priority="high")
+    artifact = run(make_event("requirements_analysis"))
+    assert (artifact["readiness_score"], artifact["qa_health"], artifact["qa_priority"]) == (score, health, "high")
