@@ -1,3 +1,4 @@
+import io
 import json
 
 import pytest
@@ -10,11 +11,17 @@ from backend.services.qa_llm_gateway.prompts import TASKS, build_prompt
 client = TestClient(gateway.app)
 
 
-def ollama_response(status: int = 200, text: str = "") -> requests.Response:
+def streamed_response(status: int, lines: list[str]) -> requests.Response:
     response = requests.Response()
     response.status_code = status
-    response._content = json.dumps({"response": text}).encode()
+    response.raw = io.BytesIO("\n".join(lines).encode())
     return response
+
+
+def ollama_response(status: int = 200, text: str = "") -> requests.Response:
+    half = len(text) // 2
+    parts = [{"response": text[:half]}, {"response": text[half:]}, {"response": "", "done": True, "done_reason": "stop"}]
+    return streamed_response(status, [json.dumps(part) for part in parts])
 
 
 @pytest.fixture
@@ -22,8 +29,9 @@ def ollama(monkeypatch):
     calls = []
     answers = []
 
-    def post(url, json, timeout):
-        calls.append({"url": url, **json})
+    def post(url, json, timeout, stream, headers=None):
+        assert stream
+        calls.append({"url": url, "headers": headers, **json})
         answer = answers.pop(0) if len(answers) > 1 else answers[0]
         if isinstance(answer, Exception):
             raise answer
@@ -165,6 +173,10 @@ def test_risks_are_asked_with_a_description():
     assert risk["required"] == ["title", "severity", "description"]
 
 
+def test_prompt_of_a_russian_task_ends_in_russian():
+    assert "Пиши только по-русски" in build_prompt("test_plan", "TITLE:\nОплата картой").splitlines()[-2]
+
+
 @pytest.mark.parametrize("text, language", [
     ("Игрок платит картой через PayHub", "Russian"),
     ("Гравець платить карткою і отримує фішки", "Ukrainian"),
@@ -174,3 +186,68 @@ def test_risks_are_asked_with_a_description():
 def test_prompt_names_the_answer_language(text, language):
     prompt = build_prompt("test_plan", f"TITLE:\n{text}\n\nADDITIONAL DOMAIN CONTEXT:\nEnglish rules, правила")
     assert prompt.endswith(f"in {language}.")
+
+
+def test_a_cancelled_answer_stops_reading_the_model(ollama, monkeypatch):
+    read = []
+
+    class Raw(io.BytesIO):
+        def stream(self, chunk_size, decode_content):
+            for number in range(5):
+                read.append(number)
+                if number == 1:
+                    assert client.get("/progress/task-1").json() == {"words": 1}
+                    assert client.post("/cancel/task-1").json() == {"cancelled": True}
+                yield json.dumps({"response": "one more"}).encode() + b"\n"
+
+    response = streamed_response(200, [])
+    response.raw = Raw()
+    ollama.answers.append(response)
+    assert generate(task_id="task-1").status_code == 409
+    assert len(read) < 5
+    assert client.get("/progress/task-1").status_code == 404
+    assert client.post("/cancel/task-1").json() == {"cancelled": False}
+
+
+def openai_response(status: int = 200, text: str = "") -> requests.Response:
+    chunks = [{"choices": [{"delta": {"content": text}}]}, {"choices": []}]
+    return streamed_response(status, [*(f"data: {json.dumps(chunk)}\n" for chunk in chunks), "data: [DONE]"])
+
+
+@pytest.fixture
+def external(monkeypatch):
+    monkeypatch.setattr(gateway, "OPENAI_BASE_URL", "https://llm.example.com/v1")
+    monkeypatch.setattr(gateway, "OPENAI_API_KEY", "key")
+    monkeypatch.setattr(gateway, "OPENAI_MODELS", ["big", "small"])
+
+
+def test_external_model_is_used_only_when_it_is_chosen(ollama, external):
+    ollama.answers.append(openai_response(text='{"summary": "ok"}'))
+    body = generate(provider="openai", model_name="small").json()["normalized_output"]
+    assert (body["summary"], body["provider"], body["model_name"]) == ("ok", "openai", "small")
+    call = ollama.calls[0]
+    assert call["url"] == "https://llm.example.com/v1/chat/completions"
+    assert call["headers"] == {"Authorization": "Bearer key"}
+    assert call["response_format"]["json_schema"]["schema"]["properties"]["summary"]
+
+    ollama.answers[:] = [ollama_response(text='{"summary": "ok"}')]
+    generate()
+    assert ollama.calls[1]["url"].endswith("/api/generate")
+
+
+def test_external_service_without_answer_schemas(ollama, external):
+    ollama.answers.extend([openai_response(400), openai_response(text='{"summary": "ok"}')])
+    assert generate(provider="openai").status_code == 200
+    assert "response_format" not in ollama.calls[1]
+
+
+def test_errors_of_the_external_service_do_not_show_the_key(ollama, external):
+    ollama.answers.append(openai_response(401))
+    response = generate(provider="openai")
+    assert response.status_code == 502
+    assert response.json()["detail"] == "llm.example.com refused the API key"
+
+
+def test_unlisted_external_model_is_rejected(ollama, external):
+    assert generate(provider="openai", model_name="other").status_code == 400
+    assert ollama.calls == []

@@ -67,6 +67,9 @@ TASKS: dict[str, dict[str, Any]] = {
         "role": "You are a QA lead reviewing a requirement before refinement.",
         "rules": (
             "Look for ambiguity, missing behaviour, missing limits, negative and edge cases.",
+            "Go through these points and report what the requirement leaves open: error messages, a repeated or parallel "
+            "action, an interrupted connection, invalid or unknown data, exact limits, cancellation, notifications.",
+            "Every gap and every question is about a different point.",
             "When information is missing, report it as a finding, a gap or a question. Do not fill it with a guess.",
             "Do not report something as missing when the domain knowledge already defines it.",
         ),
@@ -233,8 +236,14 @@ def _answer_language(task_input: str) -> str:
     return "the language of the title and the requirement above"
 
 
+_LANGUAGE_NOTES = {
+    "Russian": ("Пиши только по-русски, без английских слов. На английском остаются только названия систем и идентификаторы.",),
+    "Ukrainian": ("Пиши лише українською, без англійських слів. Англійською лишаються тільки назви систем та ідентифікатори.",),
+}
+
+
 def build_prompt(task_type: str | None, task_input: str) -> str:
-    task = get_task(task_type)
+    task, language = get_task(task_type), _answer_language(task_input)
     return "\n".join([
         task["role"],
         "",
@@ -246,6 +255,7 @@ def build_prompt(task_type: str | None, task_input: str) -> str:
         "",
         f"Input: {task_input}",
         "",
-        # Small models follow this only at the very end.
-        f"Write every text of the answer in {_answer_language(task_input)}.",
+        # Small models follow this only at the very end, and best when it is written in the same language.
+        *_LANGUAGE_NOTES.get(language, ()),
+        f"Write every text of the answer in {language}.",
     ])
