@@ -2,6 +2,10 @@
 .github
 .env
 .env.*
+backups
+evals/results
+tests
+tests_e2e
 .venv
 venv
 **/__pycache__

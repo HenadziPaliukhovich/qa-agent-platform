@@ -15,20 +15,19 @@ The script uses the Docker CLI bundled inside Docker Desktop at `/Applications/D
 | Command | Purpose | Output file |
 |---|---|---|
 | `./scripts/docker-proxy.sh ps` | Capture `docker compose ps` state | `.agent-proxy/docker-ps.txt` |
-| `./scripts/docker-proxy.sh health` | Capture HTTP health endpoints for local services | `.agent-proxy/health.txt` |
+| `./scripts/docker-proxy.sh health` | Capture the health of all services | `.agent-proxy/health.txt` |
 | `./scripts/docker-proxy.sh logs qa_task_api 120` | Capture service-specific logs | `.agent-proxy/logs-qa_task_api.txt` |
 | `./scripts/docker-proxy.sh logs-all 200` | Capture logs for all compose services | `.agent-proxy/logs-all.txt` |
 | `./scripts/docker-proxy.sh psql-tables` | Capture PostgreSQL table list | `.agent-proxy/psql-tables.txt` |
 | `./scripts/docker-proxy.sh psql-query "select * from domains limit 5;"` | Capture arbitrary SQL query output | `.agent-proxy/psql-query.txt` |
 | `./scripts/docker-proxy.sh psql-describe domains` | Describe a PostgreSQL table schema | `.agent-proxy/psql-describe-domains.txt` |
-| `./scripts/docker-proxy.sh redis-ping` | Verify Redis connectivity from the container | `.agent-proxy/redis-ping.txt` |
 | `./scripts/docker-proxy.sh kafka-topics` | List Kafka topics from the broker container | `.agent-proxy/kafka-topics.txt` |
 
 The `logs <service>` command is already generic, so adding support for a new compose service usually does not require code changes.[cite:114] For a newly added service, the developer normally only needs to run `./scripts/docker-proxy.sh logs <service-name> <tail>`.[cite:114]
 
 ## Working agreement
 
-The developer runs proxy commands locally whenever container state, service logs, Kafka state, Redis status, or PostgreSQL state must be inspected.[cite:111] The agent then reads the generated files in `.agent-proxy` and uses them as the primary evidence for diagnosis and next-step recommendations.[cite:111][cite:113]
+The developer runs proxy commands locally whenever container state, service logs, Kafka state, or PostgreSQL state must be inspected.[cite:111] The agent then reads the generated files in `.agent-proxy` and uses them as the primary evidence for diagnosis and next-step recommendations.[cite:111][cite:113]
 
 Recommended loop:
 
@@ -44,7 +43,7 @@ Use `logs <service>` for targeted debugging of one service, especially `qa_task_
 
 Use `psql-tables` first when an API returns `500` and a schema mismatch is suspected, because it quickly shows whether required tables exist.[cite:106][cite:111] Use `psql-describe <table>` and `psql-query` when the tables exist but column shape, data state, or migration drift must be verified.[cite:111]
 
-Use `health` after restarts to verify the basic service layer before deeper debugging.[cite:111] Use `redis-ping` and `kafka-topics` only when the problem appears to involve infrastructure dependencies rather than HTTP routes or SQL queries.[cite:111]
+Use `health` after restarts to verify the basic service layer before deeper debugging.[cite:111] Use `kafka-topics` only when the problem appears to involve infrastructure dependencies rather than HTTP routes or SQL queries.[cite:111]
 
 ## How to extend the script
 

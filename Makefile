@@ -6,10 +6,7 @@ DEFAULT_MODEL_PROVIDER := ollama
 DEFAULT_MODEL_NAME ?=
 
 smoke-up:
-	docker compose up -d zookeeper kafka postgres redis
-	$(MAKE) migrate-reset
-	$(MAKE) migrate-run
-	docker compose up -d qa_result_service qa_rag_service qa_llm_gateway qa_orchestrator qa_task_api
+	./scripts/start-all.sh
 
 smoke:
 	chmod +x ./scripts/smoke-task.sh
@@ -48,8 +45,5 @@ migrate-run:
 seed-domain:
 	docker compose exec -T postgres psql -U qa -d qa_agent -c "insert into domains (domain_id, name, slug, description, status, tags) values ('$(DEFAULT_DOMAIN_ID)', 'Payments', 'payments', 'Smoke Payments domain', 'active', '[\"payments\",\"smoke\"]'::jsonb) on conflict (domain_id) do update set name = excluded.name, slug = excluded.slug, description = excluded.description, status = excluded.status, tags = excluded.tags;"
 
-health-ci:
-	docker compose up -d --build
-	curl --fail http://127.0.0.1:8001/health
-	curl --fail http://127.0.0.1:8001/openapi.json > /tmp/qa-agent-openapi.json
-	python3 -c 'import json, pathlib; data = json.loads(pathlib.Path("/tmp/qa-agent-openapi.json").read_text()); print("OpenAPI paths count:", len(data.get("paths", {})))'
+health-ci: smoke-up
+	./scripts/status.sh
