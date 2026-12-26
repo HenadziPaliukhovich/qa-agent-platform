@@ -41,5 +41,7 @@ docker compose exec -T postgres sh -c '
 }
 docker compose up -d db_migrate
 docker compose wait db_migrate >/dev/null || true
+# Sessions of the copy may belong to people who have logged out or lost access since then.
+docker compose exec -T postgres psql -q -U qa -d qa_agent -c "delete from sessions"
 docker compose up -d
 echo "Done. Users, passwords and data are now those of $file."

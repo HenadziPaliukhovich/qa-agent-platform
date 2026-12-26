@@ -43,7 +43,7 @@ if ! docker compose up -d --no-recreate --wait --wait-timeout 300 qa_task_api qa
 fi
 
 echo
-if address="$(docker compose port qa_task_api 8001 2>/dev/null)" && [ -n "$address" ]; then
+if address="$(docker compose port qa_task_api 8001 2>/dev/null)" && [ "$address" != ":0" ]; then
   echo "Console: http://$address"
 else
   echo "Console: https://$(sed -n 's/^DOMAIN=//p' .env)"

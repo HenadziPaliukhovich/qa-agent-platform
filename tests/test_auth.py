@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.services.qa_task_api import app as task_api
-from backend.services.qa_task_api import auth, limits
+from backend.services.qa_task_api import auth, limits, reset_password
 
 PASSWORD = "correct horse 42"
 MEMBER = {
@@ -173,3 +173,12 @@ def test_security_headers(anonymous):
         assert "script-src 'self'" in headers["content-security-policy"]
         assert headers["x-content-type-options"] == "nosniff"
     assert anonymous.get("/api/tasks").headers["cache-control"] == "no-store"
+
+
+def test_operator_can_let_a_lead_in_again(db, monkeypatch):
+    monkeypatch.setattr(reset_password.db, "get_conn", db)
+    assert reset_password.reset("nobody") is None
+    db.answer("update users", [("user-1",)])
+    password = reset_password.reset("Ann")
+    assert auth.verify_password(password, db.executed("update users")[-1][0])
+    assert db.executed("delete from sessions") == [("user-1",)]

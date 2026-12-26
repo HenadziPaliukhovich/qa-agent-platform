@@ -19,10 +19,10 @@
 | `qa_rag_service` | 8005 | Knowledge base CRUD + keyword search (tsvector only) |
 
 ### Infrastructure
-- **Kafka** + Zookeeper (Confluent 7.6.1)
+- **Kafka** in KRaft mode, one node (Apache 4.3), without Zookeeper since 1.0
 - **PostgreSQL 16** — tasks, task_events, approvals, results, knowledge_documents, knowledge_chunks
-- **Redis 7** — cache
-- **Frontend** — single HTML file (`frontend/apps/qa-console/index.html`, 2568 lines), SSE connected
+- Redis was removed in 1.0: no code used it, see ADR 0007
+- **Frontend** — `frontend/apps/qa-console`: JavaScript modules without a build step
 
 ### Agent Task Types
 - `test_case_generation`
