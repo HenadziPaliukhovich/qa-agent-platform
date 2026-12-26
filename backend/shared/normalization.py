@@ -19,6 +19,39 @@ from typing import Any
 # JSON extraction
 # ---------------------------------------------------------------------------
 
+def _parse_cut_json(text: str) -> Any:
+    """Parse JSON that ends too early: drop the incomplete tail and close the open brackets."""
+    closers: list[str] = []
+    cuts: list[tuple[int, str]] = []
+    in_string = escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            closers.append("}" if char == "{" else "]")
+        elif char in "}]":
+            if not closers or closers.pop() != char:
+                return None
+        if not in_string and char in ",}]":
+            end = index if char == "," else index + 1
+            cuts.append((end, "".join(reversed(closers))))
+
+    cuts.append((len(text), "".join(reversed(closers))))
+    for end, tail in reversed(cuts):
+        try:
+            return json.loads(text[:end] + tail)
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
 def extract_json_from_text(text: Any) -> Any:
     """Try to parse JSON from an LLM text response.
 
@@ -70,20 +103,8 @@ def extract_json_from_text(text: Any) -> Any:
         except json.JSONDecodeError:
             pass
 
-        # Auto-close unclosed brackets
-        open_curly = candidate.count("{")
-        close_curly = candidate.count("}")
-        open_square = candidate.count("[")
-        close_square = candidate.count("]")
-
-        if close_square < open_square:
-            candidate += "]" * (open_square - close_square)
-        if close_curly < open_curly:
-            candidate += "}" * (open_curly - close_curly)
-
-        parsed = _try_load(candidate)
-        if parsed is not None:
-            return parsed
+        # Answer cut in the middle
+        return _parse_cut_json(candidate)
 
     return None
 
@@ -94,11 +115,6 @@ def extract_json_from_text(text: Any) -> Any:
 
 # Common word-merge fixes produced by local LLMs (llama3, qwen3, mistral, gemma).
 _WORD_MERGE_REPLACEMENTS: list[tuple[str, str]] = [
-    (r"\bi\s+OS\b", "iOS"),
-    (r"\bI\s+OS\b", "iOS"),
-    (r"\bclient crashes or data loss\b", "client failure or incorrect error handling"),
-    (r"\bcrashes or data loss\b", "incorrect client behavior"),
-    (r"\bdata loss or inconsistent state\b", "inconsistent client or transaction state"),
     (r"\bSuccessfullogin\b", "Successful login"),
     (r"\bsuccessfullogin\b", "successful login"),
     (r"\bauthenticatedand\b", "authenticated and"),
@@ -137,8 +153,7 @@ def normalize_text(value: Any) -> str:
     """Normalise a single text value coming from an LLM response.
 
     - Collapses whitespace
-    - Fixes camelCase word merges common in local LLM output
-    - Applies domain-specific QA phrase fixes
+    - Fixes word merges common in local LLM output
     """
     if not isinstance(value, str):
         value = str(value)
@@ -148,9 +163,6 @@ def normalize_text(value: Any) -> str:
         return text
 
     text = re.sub(r"\s+", " ", text)
-    # Split run-together camelCase words (e.g. "loginWith" -> "login With")
-    text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
-
     for pattern, replacement in _WORD_MERGE_REPLACEMENTS:
         text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
 
