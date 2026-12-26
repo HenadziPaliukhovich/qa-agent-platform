@@ -95,7 +95,8 @@ class OrchestratorRuntime:
             api_version_auto_timeout_ms=5000,
             # One LLM task can take minutes, so do not batch several into one poll interval.
             max_poll_records=1,
-            max_poll_interval_ms=900000,
+            # Must stay above LLM_GATEWAY_TIMEOUT_SECONDS.
+            max_poll_interval_ms=2400000,
         )
 
     def consume_loop(self):

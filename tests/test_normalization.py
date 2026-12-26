@@ -1,6 +1,6 @@
 import pytest
 
-from backend.shared.normalization import extract_json_from_text, normalize_risk_strings, normalize_test_cases
+from backend.shared.normalization import extract_json_from_text, normalize_risk_strings, normalize_test_cases, normalize_text
 
 
 @pytest.mark.parametrize("text", [
@@ -40,3 +40,17 @@ def test_normalize_test_cases_keeps_optional_fields():
 
 def test_normalize_test_cases_ignores_invalid_priority():
     assert "priority" not in normalize_test_cases([{"title": "Pay", "priority": "P1"}])[0]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ('{"a": ["x", "y', {"a": ["x"]}),
+    ('{"cases": [{"title": "One", "steps": ["s1", "s2"]}, {"title": "Tw', {"cases": [{"title": "One", "steps": ["s1", "s2"]}]}),
+    ('{"a": "brace } in [ text", "b": [{"c": 1}, {"c"', {"a": "brace } in [ text", "b": [{"c": 1}]}),
+])
+def test_cut_answer_keeps_the_complete_part(text, expected):
+    assert extract_json_from_text(text) == expected
+
+
+@pytest.mark.parametrize("text", ["PayHub on iPhone and iOS", "Client crashes or data loss", "userId"])
+def test_normalize_text_keeps_names_and_meaning(text):
+    assert normalize_text(text) == text

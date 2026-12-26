@@ -13,3 +13,4 @@ services:
       - stub_ollama
     environment:
       OLLAMA_URL: http://stub_ollama:11434
+      DEFAULT_OLLAMA_MODEL: stub

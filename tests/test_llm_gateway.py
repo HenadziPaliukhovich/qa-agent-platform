@@ -5,6 +5,7 @@ import requests
 from fastapi.testclient import TestClient
 
 from backend.services.qa_llm_gateway import app as gateway
+from backend.services.qa_llm_gateway.prompts import TASKS, build_prompt
 
 client = TestClient(gateway.app)
 
@@ -118,3 +119,58 @@ def test_circuit_opens_after_repeated_failures(ollama):
     assert generate().status_code == 502
     assert generate().status_code == 503
     assert len(ollama.calls) == 3
+
+
+def test_answer_schema_of_the_task_type_is_enforced(ollama):
+    ollama.answers.append(ollama_response(text='{"summary": "ok"}'))
+    generate(task_type="release_readiness")
+    call = ollama.calls[0]
+    assert call["format"]["properties"]["release_decision"]["enum"] == ["ready", "caution", "not_ready"]
+    assert "release_decision" in call["prompt"]
+    assert call["options"]["num_ctx"] == gateway.OLLAMA_NUM_CTX
+
+
+@pytest.mark.parametrize("task_type", TASKS)
+def test_every_answer_field_survives_normalization(task_type):
+    fields = TASKS[task_type]["schema"]["properties"]
+    assert set(fields) <= set(gateway._normalize_payload({"summary": "ok", "readiness_score": 70}, "ollama", "m"))
+
+
+def test_missing_model_is_explained(ollama):
+    ollama.answers.append(ollama_response(404))
+    assert "ollama pull mistral" in generate(model_name="mistral").json()["detail"]
+
+
+def test_models_reports_installed_models(monkeypatch):
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps({"models": [{"name": "llama3:latest"}, {"name": "a:1b"}]}).encode()
+    monkeypatch.setattr(gateway.requests, "get", lambda url, timeout: response)
+    monkeypatch.setattr(gateway, "DEFAULT_OLLAMA_MODEL", "llama3")
+    body = client.get("/models").json()
+    assert (body["reachable"], body["models"], body["default_model_installed"]) == (True, ["a:1b", "llama3"], True)
+
+
+def test_models_reports_that_ollama_is_down(monkeypatch):
+    def get(url, timeout):
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(gateway.requests, "get", get)
+    body = client.get("/models").json()
+    assert (body["reachable"], body["models"], body["default_model_installed"]) == (False, [], False)
+
+
+def test_risks_are_asked_with_a_description():
+    risk = TASKS["test_plan"]["schema"]["properties"]["risks"]["items"]
+    assert risk["required"] == ["title", "severity", "description"]
+
+
+@pytest.mark.parametrize("text, language", [
+    ("Игрок платит картой через PayHub", "Russian"),
+    ("Гравець платить карткою і отримує фішки", "Ukrainian"),
+    ("Player pays by card", "English"),
+    ("Spieler zahlt mit Karte für Chips", "the language of the title and the requirement above"),
+])
+def test_prompt_names_the_answer_language(text, language):
+    prompt = build_prompt("test_plan", f"TITLE:\n{text}\n\nADDITIONAL DOMAIN CONTEXT:\nEnglish rules, правила")
+    assert prompt.endswith(f"in {language}.")

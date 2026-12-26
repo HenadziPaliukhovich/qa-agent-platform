@@ -63,6 +63,8 @@ def _heading(field: str) -> str:
 
 def _field_lines(value) -> list[str]:
     if isinstance(value, dict):
+        if value.get("areas") == []:
+            return []
         lines = []
         for key, item in value.items():
             if isinstance(item, list):

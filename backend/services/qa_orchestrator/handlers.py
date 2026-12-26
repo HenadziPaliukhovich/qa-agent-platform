@@ -2,12 +2,21 @@ from backend.services.qa_orchestrator.builders import (
     build_structured_result,
     normalize_llm_output,
 )
-from backend.services.qa_orchestrator.clients import call_llm_gateway, get_effective_input_data, search_domain_context
+from backend.services.qa_orchestrator.clients import (
+    build_retrieval_query,
+    call_llm_gateway,
+    fetch_shared_knowledge,
+    search_domain_context,
+)
 from backend.services.qa_orchestrator.roadmap_executor import (
     build_default_roadmap_steps,
     build_roadmap_prompt,
     roadmap_step_to_llm_payload,
 )
+from backend.services.qa_orchestrator.utils import get_effective_input_data
+
+DEFAULT_CONTEXT_CHUNKS = 5
+MAX_CONTEXT_CHUNKS = 20
 
 
 def _normalize_simple_list(value) -> list[str]:
@@ -155,7 +164,6 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
             llm_output["risks"] = llm_output.get("risks") or artifact.get("risks", [])
             artifact = build_structured_result(event, llm_output)
 
-    llm_context = llm_response.get("context") if isinstance(llm_response, dict) and isinstance(llm_response.get("context"), dict) else {}
     title = input_data.get("title") if isinstance(input_data, dict) else ""
     requirements = input_data.get("requirements") if isinstance(input_data, dict) else []
     executed_tests = input_data.get("executed_tests") if isinstance(input_data, dict) else []
@@ -214,7 +222,6 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
             "risks": llm_output.get("risks") or [
                 "Generated artifact was empty, deterministic fallback test cases were applied.",
             ],
-            "debug_context": llm_context.get("debug_context", {}),
             "fallback": True,
         }
 
@@ -246,7 +253,6 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
             "risks": llm_output.get("risks") or [
                 "Generated artifact was missing requirements_under_test, deterministic fallback analysis was applied.",
             ],
-            "debug_context": llm_context.get("debug_context", {}),
             "fallback": True,
         }
 
@@ -274,7 +280,6 @@ def _build_handler_result(event: dict, llm_response: dict | None) -> dict:
             "quality_assessment": llm_output.get("quality_assessment") or "Not assessed: no model output was available.",
             "recommendation": llm_output.get("recommendation") or "Review the execution results manually before sign-off.",
             "signoff_status": llm_output.get("signoff_status") or "pending",
-            "debug_context": llm_context.get("debug_context", {}),
             "fallback": True,
         }
 
@@ -303,199 +308,55 @@ def _apply_processing_profile(result: dict, **profile_fields) -> dict:
     return result
 
 
+def _context_limit(event: dict) -> int:
+    policy = (event.get("domain") or {}).get("retrieval_policy") or {}
+    try:
+        return max(1, min(int(policy.get("max_chunks", DEFAULT_CONTEXT_CHUNKS)), MAX_CONTEXT_CHUNKS))
+    except (TypeError, ValueError):
+        return DEFAULT_CONTEXT_CHUNKS
+
+
+def _find_context(event: dict, input_data: dict) -> list[dict]:
+    """Find knowledge for the task: files of the domain first, then documents shared by all domains."""
+    query = build_retrieval_query(input_data)
+    if not query:
+        return []
+
+    domain_id = event.get("domain_id")
+    manual = event.get("context_scope") == "manual_selection"
+    limit = _context_limit(event)
+    context = []
+    if domain_id:
+        context = search_domain_context(
+            domain_id=domain_id,
+            query=query,
+            selected_context_ids=event.get("selected_context_ids") or [] if manual else [],
+            limit=limit,
+        )
+    # With a manual selection the user decides exactly what the model reads.
+    if not manual and len(context) < limit:
+        context = context + fetch_shared_knowledge(event, query, limit - len(context))
+    return context
+
+
 def handle_generic_task(event: dict) -> dict:
-    llm_response = call_llm_gateway(event)
-    return _build_handler_result(event, llm_response)
+    """Run the task with the knowledge of its domain and record what was used."""
+    used_context = _find_context(event, get_effective_input_data(event))
+    result = _build_handler_result(event, call_llm_gateway(event, used_context))
 
-
-def handle_requirements_analysis(event: dict) -> dict:
-    enriched_event = dict(event)
-    input_data = get_effective_input_data(event)
-    metadata = enriched_event.get("metadata") if isinstance(enriched_event.get("metadata"), dict) else {}
-
-    domain_id = event.get("domain_id")
-    context_scope = event.get("context_scope") or "domain_default"
-    selected_context_ids = event.get("selected_context_ids") or []
-
-    retrieval_query_parts = []
-    if isinstance(input_data, dict):
-        for key in ["requirement_text", "requirements", "prompt", "text", "summary"]:
-            value = input_data.get(key)
-            if isinstance(value, str) and value.strip():
-                retrieval_query_parts.append(value.strip())
-    retrieval_query = "\n".join(retrieval_query_parts)[:2000]
-
-    used_context = []
-    if domain_id and retrieval_query:
-        used_context = search_domain_context(
-            domain_id=domain_id,
-            query=retrieval_query,
-            selected_context_ids=selected_context_ids if context_scope == "manual_selection" else [],
-            limit=5,
-        )
-
-    enriched_input = dict(input_data) if isinstance(input_data, dict) else {}
-    if used_context:
-        enriched_input["domain_context"] = [
-            {
-                "context_file_id": item.get("context_file_id"),
-                "chunk_id": item.get("chunk_id"),
-                "chunk_index": item.get("chunk_index"),
-                "title": item.get("title"),
-                "content": item.get("content"),
-            }
-            for item in used_context
-        ]
-    enriched_event["input"] = enriched_input
-
-    enriched_event["metadata"] = {
-        **metadata,
-        "specialized_handler": "requirements_analysis",
-        "handoff_enabled": True,
-        "domain_focus": "qa_requirements_analysis",
-        "domain_id": domain_id,
-        "context_scope": context_scope,
-        "used_context_count": len(used_context),
-    }
-    llm_response = call_llm_gateway(enriched_event)
-    result = _build_handler_result(enriched_event, llm_response)
-    artifact = result.get("artifact") if isinstance(result, dict) else None
-    if isinstance(artifact, dict):
-        artifact["used_context"] = [
-            {
-                "context_file_id": item.get("context_file_id"),
-                "title": item.get("title"),
-                "chunk_id": item.get("chunk_id"),
-                "chunk_index": item.get("chunk_index"),
-                "preview": (item.get("content") or "")[:200],
-            }
-            for item in used_context
-        ]
-        if domain_id:
-            artifact["domain_id"] = domain_id
-        summary_text = str(artifact.get("summary", "")).strip()
-        if not summary_text:
-            title = str(enriched_input.get("title", "")).strip()
-            story = str(enriched_input.get("story", "")).strip() or str(enriched_input.get("text", "")).strip()
-            acceptance_criteria = enriched_input.get("acceptance_criteria", [])
-            ac_count = len(acceptance_criteria) if isinstance(acceptance_criteria, list) else 0
-            flow_hint = title or story or "the provided requirement"
-            artifact["summary"] = (
-                f"QA analysis for {flow_hint} with {ac_count} acceptance criteria. "
-                f"The result highlights ambiguities, coverage gaps, risks, and suggested test areas based on the provided input."
-            ).strip()
-    return _apply_processing_profile(
-        result,
-        handler="handle_requirements_analysis",
-        specialized=True,
-        handoff_enabled=True,
-        domain_context_used=bool(used_context),
-        used_context_count=len(used_context),
-    )
-
-
-def handle_test_case_generation(event: dict) -> dict:
-    enriched_event = dict(event)
-    input_data = get_effective_input_data(event)
-    metadata = enriched_event.get("metadata") if isinstance(enriched_event.get("metadata"), dict) else {}
-
-    # --- domain context retrieval (same pattern as handle_requirements_analysis) ---
-    domain_id = event.get("domain_id")
-    context_scope = event.get("context_scope") or "domain_default"
-    selected_context_ids = event.get("selected_context_ids") or []
-
-    retrieval_query_parts = []
-    if isinstance(input_data, dict):
-        for key in ["requirement_text", "requirements", "prompt", "text", "summary", "title"]:
-            value = input_data.get(key)
-            if isinstance(value, str) and value.strip():
-                retrieval_query_parts.append(value.strip())
-        ac = input_data.get("acceptance_criteria")
-        if isinstance(ac, list):
-            retrieval_query_parts.extend(item for item in ac if isinstance(item, str) and item.strip())
-    retrieval_query = "\n".join(retrieval_query_parts)[:2000]
-
-    used_context: list[dict] = []
-    if domain_id and retrieval_query:
-        used_context = search_domain_context(
-            domain_id=domain_id,
-            query=retrieval_query,
-            selected_context_ids=selected_context_ids if context_scope == "manual_selection" else [],
-            limit=5,
-        )
-    # --- end domain context retrieval ---
-
-    analysis_handoff = {}
-    if isinstance(input_data, dict):
-        for key in [
-            "suggested_next_prompt",
-            "questions_for_refinement",
-            "coverage_gaps",
-            "suggested_test_areas",
-            "requirements_under_test",
-            "assumptions",
-            "risks",
-        ]:
-            value = input_data.get(key)
-            if value:
-                analysis_handoff[key] = value
-
-    enriched_event["metadata"] = {
-        **metadata,
-        "specialized_handler": "test_case_generation",
-        "analysis_handoff_present": bool(analysis_handoff),
-        "domain_focus": "qa_test_case_generation",
-        "domain_id": domain_id,
-        "context_scope": context_scope,
-        "used_context_count": len(used_context),
-    }
-
-    enriched_input = dict(input_data) if isinstance(input_data, dict) else {}
-    if used_context:
-        enriched_input["domain_context"] = [
-            {
-                "context_file_id": item.get("context_file_id"),
-                "chunk_id": item.get("chunk_id"),
-                "chunk_index": item.get("chunk_index"),
-                "title": item.get("title"),
-                "content": item.get("content"),
-            }
-            for item in used_context
-        ]
-    if analysis_handoff:
-        enriched_input["analysis_handoff"] = analysis_handoff
-        if analysis_handoff.get("suggested_next_prompt") and not enriched_input.get("prompt_hint"):
-            enriched_input["prompt_hint"] = analysis_handoff.get("suggested_next_prompt")
-    enriched_event["input"] = enriched_input
-
-    llm_response = call_llm_gateway(enriched_event)
-    result = _build_handler_result(enriched_event, llm_response)
-
-    artifact = result.get("artifact") if isinstance(result, dict) else None
-    if isinstance(artifact, dict):
-        artifact["used_context"] = [
-            {
-                "context_file_id": item.get("context_file_id"),
-                "title": item.get("title"),
-                "chunk_id": item.get("chunk_id"),
-                "chunk_index": item.get("chunk_index"),
-                "preview": (item.get("content") or "")[:200],
-            }
-            for item in used_context
-        ]
-        if domain_id:
-            artifact["domain_id"] = domain_id
-
-    return _apply_processing_profile(
-        result,
-        handler="handle_test_case_generation",
-        specialized=True,
-        analysis_handoff_present=bool(analysis_handoff),
-        derived_from_requirements=bool(analysis_handoff.get("requirements_under_test")),
-        derived_from_gaps=bool(analysis_handoff.get("coverage_gaps")),
-        domain_context_used=bool(used_context),
-        used_context_count=len(used_context),
-    )
+    artifact = result["artifact"]
+    artifact["used_context"] = [
+        {
+            "context_file_id": item.get("context_file_id") or item.get("document_id") or "",
+            "title": item.get("title") or "",
+            "chunk_id": item.get("chunk_id") or "",
+            "chunk_index": item.get("chunk_index") or 0,
+            "preview": (item.get("content") or "")[:200],
+        }
+        for item in used_context
+    ]
+    artifact["domain_id"] = event.get("domain_id") or ""
+    return result
 
 
 def handle_roadmap_step_executor(event: dict) -> dict:

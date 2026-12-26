@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Minimal stand-in for the Ollama /api/generate endpoint with a deterministic answer."""
+"""Minimal stand-in for the Ollama endpoints that the gateway uses, with a deterministic answer."""
 import json
 import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.getenv("STUB_OLLAMA_PORT", "11434"))
+MODEL = "stub"
 
 
 def build_answer(prompt: str) -> dict:
@@ -57,16 +58,25 @@ def build_answer(prompt: str) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path != "/api/tags":
+            self.send_error(404)
+            return
+        self.send_json({"models": [{"name": f"{MODEL}:latest"}]})
+
     def do_POST(self) -> None:
         if self.path != "/api/generate":
             self.send_error(404)
             return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-        answer = json.dumps({
+        self.send_json({
             "model": body.get("model"),
             "response": json.dumps(build_answer(body.get("prompt", ""))),
             "done": True,
-        }).encode("utf-8")
+        })
+
+    def send_json(self, payload: dict) -> None:
+        answer = json.dumps(payload).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(answer)))

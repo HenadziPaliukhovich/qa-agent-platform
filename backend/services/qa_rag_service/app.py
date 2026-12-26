@@ -5,19 +5,10 @@ import os
 import re
 
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import psycopg
 
 app = FastAPI(title="qa-rag-service")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://qa:qa@127.0.0.1:5432/qa_agent")
 
@@ -173,6 +164,8 @@ def replace_domain_context_chunks(cur, domain_id: str, context_file_id: str, tit
     return len(chunks)
 
 
+# A task text is long, so a fragment matches when it has any of its words; the rank puts the closest first.
+ANY_WORD_QUERY = "replace(plainto_tsquery('english', %s)::text, '&', '|')::tsquery"
 
 
 def estimate_tokens(text: str) -> int:
@@ -365,31 +358,21 @@ def search_documents(payload: KnowledgeSearchRequest):
         raise HTTPException(status_code=400, detail={'error': 'empty_query'})
 
     filters = ["d.project_id = %s"]
-    params: list[Any] = [payload.project_id]
+    params: list[Any] = [query, payload.project_id]
 
     if payload.service_name:
-        filters.append("coalesce(d.service_name, '') = %s")
+        # Documents saved without a service name apply to every service.
+        filters.append("coalesce(d.service_name, '') in ('', %s)")
         params.append(payload.service_name)
 
     if payload.doc_types:
         filters.append("d.doc_type = any(%s)")
         params.append(payload.doc_types)
 
-    where_sql = " and ".join(filters)
-
-    tokens = [t.strip(".,:;!?()[]{}\"'").strip() for t in query.split() if t.strip()]
-    if not tokens:
-        raise HTTPException(status_code=400, detail={'error': 'empty_query_tokens'})
-
-    like_clauses = []
-    for token in tokens:
-        like_clauses.append("c.content ilike %s")
-        params.append(f"%{token}%")
-
-    like_sql = " or ".join(like_clauses)
     params.append(limit)
 
     sql = f"""
+        with q as (select {ANY_WORD_QUERY} as words)
         select
           c.chunk_id,
           c.document_id,
@@ -398,12 +381,13 @@ def search_documents(payload: KnowledgeSearchRequest):
           d.service_name,
           c.chunk_index,
           c.content,
-          0.0 as rank
+          ts_rank(c.search_vector, q.words) as rank
         from knowledge_chunks c
         join knowledge_documents d on d.document_id = c.document_id
-        where {where_sql}
-          and ({like_sql})
-        order by d.created_at desc, c.chunk_index asc
+        cross join q
+        where {" and ".join(filters)}
+          and c.search_vector @@ q.words
+        order by rank desc, d.created_at desc, c.chunk_index asc
         limit %s
     """
 
@@ -599,11 +583,14 @@ def search_domain_context(payload: DomainContextSearchRequest):
     if not query_text:
         raise HTTPException(status_code=400, detail={'error': {'code': 'invalid_query', 'message': 'Query must not be empty'}})
 
+    selected_ids = json.dumps(payload.selected_context_ids)
+
     with get_conn() as conn:
         with conn.cursor() as cur:
             get_domain_or_404(cur, payload.domain_id)
             cur.execute(
-                """
+                f"""
+                with q as (select {ANY_WORD_QUERY} as words)
                 select
                   c.chunk_id,
                   c.context_file_id,
@@ -613,22 +600,21 @@ def search_domain_context(payload: DomainContextSearchRequest):
                   f.title,
                   f.file_name,
                   f.tags,
-                  ts_rank(c.search_vector, plainto_tsquery('english', %s)) as rank
+                  ts_rank(c.search_vector, q.words) as rank
                 from domain_context_chunks c
                 join domain_context_files f on f.context_file_id = c.context_file_id
+                cross join q
                 where c.domain_id = %s
                   and f.status = 'active'
-                  and (
-                    %s::jsonb = '[]'::jsonb
-                    or c.context_file_id in (
-                      select jsonb_array_elements_text(%s::jsonb)
-                    )
-                  )
-                  and c.search_vector @@ plainto_tsquery('english', %s)
-                order by rank desc, c.created_at desc
+                  -- Files selected by the user are used even when no word matches.
+                  and case
+                    when %s::jsonb = '[]'::jsonb then c.search_vector @@ q.words
+                    else %s::jsonb ? c.context_file_id
+                  end
+                order by rank desc, f.created_at desc, c.chunk_index asc
                 limit %s
                 """,
-                (query_text, payload.domain_id, json.dumps(payload.selected_context_ids), json.dumps(payload.selected_context_ids), query_text, search_limit),
+                (query_text, payload.domain_id, selected_ids, selected_ids, search_limit),
             )
             rows = cur.fetchall()
 

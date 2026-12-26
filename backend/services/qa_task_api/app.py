@@ -1,11 +1,14 @@
+from pathlib import Path
 from uuid import uuid4
 from typing import Dict, Any, Literal, Optional
+from urllib.parse import quote
 import json
 import os
 import time
 
-from fastapi import FastAPI, HTTPException, Query, Response
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from kafka import KafkaProducer
 from sse_starlette.sse import EventSourceResponse
@@ -15,14 +18,6 @@ import requests
 from backend.services.qa_task_api.export import result_to_markdown, test_cases_to_csv
 
 app = FastAPI(title="qa-task-api")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 
 class TaskCreateRequest(BaseModel):
@@ -37,7 +32,8 @@ class TaskCreateRequest(BaseModel):
     selected_context_ids: list[str] = Field(default_factory=list)
     input: Dict[str, Any]
     model_provider: str = "ollama"
-    model_name: str = "llama3"
+    # Without a name the LLM gateway uses its default model.
+    model_name: Optional[str] = None
 
 
 class DomainCreateRequest(BaseModel):
@@ -62,6 +58,9 @@ TASK_FAILED_TOPIC = "qa.agent.task.failed"
 TERMINAL_STATES = {"completed", "failed", "cancelled"}
 KAFKA_SEND_TIMEOUT_SECONDS = 10
 RESULT_SERVICE_URL = os.getenv("RESULT_SERVICE_URL", "http://127.0.0.1:8004")
+RAG_SERVICE_URL = os.getenv("RAG_SERVICE_URL", "http://127.0.0.1:8005")
+LLM_GATEWAY_URL = os.getenv("LLM_GATEWAY_URL", "http://127.0.0.1:8003")
+CONSOLE_PAGE = Path(__file__).resolve().parents[3] / "frontend/apps/qa-console/index.html"
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://qa:qa@127.0.0.1:5432/qa_agent")
 
 ALLOWED_TASK_TYPES = {
@@ -247,8 +246,26 @@ def _ensure_domain_slug_available(cur, slug: str, exclude_domain_id: str | None 
 
 
 
-def _validate_task_domain_context(cur, req: TaskCreateRequest) -> None:
+def _describe_domain(cur, domain_row) -> dict:
+    """Domain description and policies that the orchestrator gives to the model."""
+    cur.execute(
+        "select business_scope, prompt_policy, retrieval_policy from domain_profiles where domain_id = %s",
+        (domain_row[0],),
+    )
+    profile = cur.fetchone() or (None, None, None)
+    return {
+        "name": domain_row[1],
+        "description": domain_row[3],
+        "business_scope": profile[0],
+        "prompt_policy": _safe_json_load(profile[1]) or {},
+        "retrieval_policy": _safe_json_load(profile[2]) or {},
+    }
+
+
+def _validate_task_domain_context(cur, req: TaskCreateRequest) -> dict:
+    """Check the domain and the selected context. Returns the description of the domain."""
     effective_domain_id = _get_effective_domain_id(req)
+    domain: dict = {}
 
     if effective_domain_id:
         row = _get_domain_or_404(cur, effective_domain_id)
@@ -263,6 +280,7 @@ def _validate_task_domain_context(cur, req: TaskCreateRequest) -> None:
                     }
                 },
             )
+        domain = _describe_domain(cur, row)
     if req.context_scope not in {"domain_default", "manual_selection"}:
         raise HTTPException(
             status_code=400,
@@ -320,6 +338,7 @@ def _validate_task_domain_context(cur, req: TaskCreateRequest) -> None:
                     }
                 },
             )
+    return domain
 
 
 def _fetch_result(task_id: str) -> dict | None:
@@ -330,6 +349,28 @@ def _fetch_result(task_id: str) -> dict | None:
         return data.get("result")
     except Exception:
         return None
+
+
+async def _forward(request: Request, base_url: str, path: str) -> Response:
+    """Pass a console request to an internal service, so the browser needs only this address."""
+    body = await request.body()
+    try:
+        response = await run_in_threadpool(
+            requests.request,
+            request.method,
+            f"{base_url}{quote(path)}",
+            params=request.query_params.multi_items(),
+            data=body,
+            headers={"Content-Type": request.headers.get("content-type", "application/json")},
+            timeout=30,
+        )
+    except requests.RequestException as e:
+        print(f"[qa-task-api] {request.method} {base_url}{path} failed: {e}")
+        raise HTTPException(
+            status_code=502,
+            detail={"error": {"code": "service_unavailable", "message": "An internal service is unavailable", "details": {}}},
+        ) from e
+    return Response(content=response.content, status_code=response.status_code, media_type="application/json")
 
 
 @app.on_event("startup")
@@ -357,6 +398,24 @@ def health():
         "service": "qa-task-api",
         "kafka_enabled": producer is not None,
     }
+
+
+@app.get("/", include_in_schema=False)
+def console():
+    return FileResponse(CONSOLE_PAGE, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/models")
+async def list_models(request: Request):
+    return await _forward(request, LLM_GATEWAY_URL, "/models")
+
+
+@app.api_route("/api/domains/{domain_id}/context-files", methods=["GET", "POST"])
+@app.api_route("/api/domains/{domain_id}/context-files/{context_file_id}", methods=["GET", "PUT", "DELETE"])
+@app.api_route("/api/knowledge/documents", methods=["GET", "POST"])
+@app.api_route("/api/knowledge/documents/{document_id}", methods=["GET", "DELETE"])
+async def knowledge(request: Request):
+    return await _forward(request, RAG_SERVICE_URL, request.scope["path"])
 
 
 @app.post("/api/tasks")
@@ -398,7 +457,7 @@ def _submit_task(req: TaskCreateRequest, retry_of: str | None = None) -> dict:
 
     with get_conn() as conn:
         with conn.cursor() as cur:
-            _validate_task_domain_context(cur, req)
+            event["domain"] = _validate_task_domain_context(cur, req)
             cur.execute(
                 """
                 insert into tasks (task_id, project_id, domain_id, task_type, state, input_json, approval_required, context_scope, selected_context_ids)
@@ -565,6 +624,21 @@ def get_task(task_id: str):
             )
             row = cur.fetchone()
 
+            error = None
+            if row and row[4] == "failed":
+                cur.execute(
+                    """
+                    select payload->>'error'
+                    from task_events
+                    where task_id = %s and event_type = %s
+                    order by created_at desc
+                    limit 1
+                    """,
+                    (task_id, TASK_FAILED_TOPIC),
+                )
+                error_row = cur.fetchone()
+                error = error_row[0] if error_row else None
+
     if not row:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -584,6 +658,7 @@ def get_task(task_id: str):
         "input": input_json,
         "created_at": row[9].isoformat() if row[9] else None,
         "updated_at": row[10].isoformat() if row[10] else None,
+        "error": error,
         "result": result,
     }
 
@@ -667,8 +742,8 @@ def export_task_result(task_id: str, format: Literal["markdown", "csv"] = "markd
 
 
 @app.post("/api/tasks/{task_id}/retry")
-def retry_task(task_id: str):
-    """Run a failed or fallback task again as a new task with the same request."""
+def retry_task(task_id: str, model_name: Optional[str] = None):
+    """Run a failed or fallback task again as a new task with the same request, or with another model."""
     state, request_payload, result = _get_stored_task_or_404(task_id)
     is_fallback = state == "completed" and bool(result and result.get("fallback"))
     if state != "failed" and not is_fallback:
@@ -682,6 +757,8 @@ def retry_task(task_id: str):
                 }
             },
         )
+    if model_name:
+        request_payload["model_name"] = model_name
     return _submit_task(TaskCreateRequest(**request_payload), retry_of=task_id)
 
 

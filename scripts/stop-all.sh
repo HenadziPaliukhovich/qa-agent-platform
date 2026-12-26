@@ -1,9 +1,8 @@
-#!/bin/zsh
-set -e
+#!/usr/bin/env bash
+set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$PROJECT_DIR"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-docker compose down
+docker compose -f docker-compose.yml -f docker-compose.ollama.yml down
 
-echo "Stopped backend services and Docker infrastructure."
+echo "Stopped. Domains, documents, tasks and models are kept."

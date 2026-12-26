@@ -5,14 +5,14 @@ services:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
     ports:
-      - "127.0.0.1:2181:2181"
+      - "127.0.0.1:${ZOOKEEPER_PORT:-2181}:2181"
 
   kafka:
     image: confluentinc/cp-kafka:7.6.1
     depends_on:
       - zookeeper
     ports:
-      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
@@ -23,10 +23,11 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
     healthcheck:
-      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1 || exit 1"]
-      interval: 10s
+      # Only a port check: the Kafka command line tools start a JVM, which can take longer than the timeout.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/9092"]
+      interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 36
 
   postgres:
     image: postgres:16
@@ -34,8 +35,10 @@ services:
       POSTGRES_USER: qa
       POSTGRES_PASSWORD: qa
       POSTGRES_DB: qa_agent
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       # Over TCP: the temporary server used during initialization listens only on the unix socket.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U qa -d qa_agent"]
@@ -64,7 +67,7 @@ services:
   redis:
     image: redis:7
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
 
   qa_task_api:
     build:
@@ -85,8 +88,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       RESULT_SERVICE_URL: http://qa_result_service:8004
       RAG_SERVICE_URL: http://qa_rag_service:8005
+      LLM_GATEWAY_URL: http://qa_llm_gateway:8003
     ports:
-      - "127.0.0.1:8001:8001"
+      - "127.0.0.1:${CONSOLE_PORT:-8001}:8001"
 
   qa_orchestrator:
     build:
@@ -109,7 +113,7 @@ services:
       RAG_SERVICE_URL: http://qa_rag_service:8005
       QA_ORCHESTRATOR_GROUP: qa-orchestrator
     ports:
-      - "127.0.0.1:8002:8002"
+      - "127.0.0.1:${ORCHESTRATOR_PORT:-8002}:8002"
 
   qa_llm_gateway:
     build:
@@ -123,11 +127,12 @@ services:
       REDIS_URL: redis://redis:6379/0
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       DEFAULT_PROVIDER: ollama
-      DEFAULT_OLLAMA_MODEL: llama3
+      DEFAULT_OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-8192}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "127.0.0.1:8003:8003"
+      - "127.0.0.1:${LLM_GATEWAY_PORT:-8003}:8003"
 
   qa_rag_service:
     build:
@@ -141,7 +146,7 @@ services:
     environment:
       DATABASE_URL: postgresql://qa:qa@postgres:5432/qa_agent
     ports:
-      - "127.0.0.1:8005:8005"
+      - "127.0.0.1:${RAG_SERVICE_PORT:-8005}:8005"
 
   qa_result_service:
     build:
@@ -155,4 +160,7 @@ services:
     environment:
       DATABASE_URL: postgresql://qa:qa@postgres:5432/qa_agent
     ports:
-      - "127.0.0.1:8004:8004"
+      - "127.0.0.1:${RESULT_SERVICE_PORT:-8004}:8004"
+
+volumes:
+  postgres_data:

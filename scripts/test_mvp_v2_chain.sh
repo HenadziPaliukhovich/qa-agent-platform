@@ -8,10 +8,11 @@ LLM_BASE="${LLM_BASE:-http://127.0.0.1:8003}"
 RESULT_BASE="${RESULT_BASE:-http://127.0.0.1:8004}"
 
 MODEL_PROVIDER="${MODEL_PROVIDER:-ollama}"
-MODEL_NAME="${MODEL_NAME:-llama3}"
+# Empty: the default model of the LLM gateway.
+MODEL_NAME="${MODEL_NAME:-}"
 
 POLL_INTERVAL="${POLL_INTERVAL:-2}"
-POLL_TIMEOUT="${POLL_TIMEOUT:-90}"
+POLL_TIMEOUT="${POLL_TIMEOUT:-1200}"
 
 if ! command -v curl >/dev/null 2>&1; then
   echo "curl is required"
@@ -314,7 +315,7 @@ main() {
     },
     "open_defects": [
       {
-        "id": "PHOEN-4560",
+        "id": "BUG-101",
         "severity": "high",
         "summary": "Restore fails after reinstall on Android"
       }
