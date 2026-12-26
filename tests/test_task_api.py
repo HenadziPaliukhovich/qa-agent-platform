@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 from backend.services.qa_task_api import app as task_api
@@ -177,3 +178,66 @@ def test_retry_of_other_tasks_is_rejected(client, db, state, result):
 
 def test_retry_of_unknown_task(client):
     assert client.post("/api/tasks/missing/retry").status_code == 404
+
+
+def test_retry_with_another_model(client, db):
+    stored_task(db, "failed")
+    client.post("/api/tasks/task-1/retry?model_name=qwen")
+    assert task_api.producer.sent[0][2]["model_name"] == "qwen"
+
+
+def test_event_describes_the_domain(client, db):
+    db.answer("from domains", [("dom-1", "Payments", "payments", "Chips", "active", [], NOW, NOW)])
+    db.answer("from domain_profiles", [("Card purchases", {"instructions": "x"}, {"max_chunks": 3})])
+    assert create(client, domain_id="dom-1").status_code == 200
+    assert task_api.producer.sent[0][2]["domain"] == {
+        "name": "Payments",
+        "description": "Chips",
+        "business_scope": "Card purchases",
+        "prompt_policy": {"instructions": "x"},
+        "retrieval_policy": {"max_chunks": 3},
+    }
+
+
+def test_failed_task_explains_the_error(client, db, monkeypatch):
+    monkeypatch.setattr(task_api, "_fetch_result", lambda task_id: None)
+    db.answer("payload->>'error'", [("no space",)])
+    db.answer("from tasks", [("task-1", "p", None, "test_plan", "failed", False, None, [], {}, NOW, NOW)])
+    assert client.get("/api/tasks/task-1").json()["error"] == "no space"
+
+
+def test_console_is_served_without_access_for_other_sites(client):
+    response = client.get("/", headers={"Origin": "http://example.com"})
+    assert "QA Agent Console" in response.text
+    assert "access-control-allow-origin" not in response.headers
+
+
+@pytest.mark.parametrize("method, path, target", [
+    ("GET", "/api/models", "http://127.0.0.1:8003/models"),
+    ("POST", "/api/domains/d%201/context-files", "http://127.0.0.1:8005/api/domains/d%201/context-files"),
+    ("DELETE", "/api/knowledge/documents/doc-1", "http://127.0.0.1:8005/api/knowledge/documents/doc-1"),
+])
+def test_console_requests_are_forwarded(client, monkeypatch, method, path, target):
+    calls = []
+
+    def forward(method, url, params, data, headers, timeout):
+        calls.append((method, url, list(params), data))
+        response = requests.Response()
+        response.status_code = 404
+        response._content = b'{"detail": "nothing"}'
+        return response
+
+    monkeypatch.setattr(task_api.requests, "request", forward)
+    response = client.request(method, f"{path}?q=a", content=b"{}")
+    assert (response.status_code, response.json()) == (404, {"detail": "nothing"})
+    assert calls == [(method, target, [("q", "a")], b"{}")]
+
+
+def test_forwarding_to_a_stopped_service(client, monkeypatch):
+    def forward(*args, **kwargs):
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(task_api.requests, "request", forward)
+    response = client.get("/api/knowledge/documents")
+    assert response.status_code == 502
+    assert response.json()["detail"]["error"]["code"] == "service_unavailable"
