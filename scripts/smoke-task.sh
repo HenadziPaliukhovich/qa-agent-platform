@@ -3,12 +3,14 @@ set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:8001}"
 POLL_INTERVAL="${POLL_INTERVAL:-2}"
-MAX_ATTEMPTS="${MAX_ATTEMPTS:-30}"
+# A local model without a GPU needs minutes for one answer.
+MAX_ATTEMPTS="${MAX_ATTEMPTS:-600}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 FORCE_TASK_TYPE="${TASK_TYPE:-}"
 FORCE_DOMAIN_ID="${DOMAIN_ID:-}"
-FORCE_MODEL_PROVIDER="${MODEL_PROVIDER:-}"
-FORCE_MODEL_NAME="${MODEL_NAME:-}"
+MODEL_PROVIDER="${MODEL_PROVIDER:-ollama}"
+# Empty: the default model of the LLM gateway.
+MODEL_NAME="${MODEL_NAME:-}"
 LOG_FILE="${LOG_FILE:-./smoke-task.log}"
 FAIL_ON_EMPTY_TEST_CASES="${FAIL_ON_EMPTY_TEST_CASES:-0}"
 
@@ -19,12 +21,6 @@ ALLOWED_TASK_TYPES=(
   "test_plan"
   "test_report"
   "release_readiness"
-)
-
-MODEL_CANDIDATES=(
-  "ollama:llama3"
-  "ollama:qwen2.5"
-  "ollama:mistral"
 )
 
 log() {
@@ -62,13 +58,6 @@ pretty_print() {
   "$PYTHON_BIN" -m json.tool 2>/dev/null || cat
 }
 
-pick_random_item() {
-  "$PYTHON_BIN" -c 'import random,sys
-items=sys.argv[1:]
-print(random.choice(items) if items else "")
-' "$@"
-}
-
 pick_domain() {
   if [ -n "$FORCE_DOMAIN_ID" ]; then
     printf '%s' "$FORCE_DOMAIN_ID"
@@ -91,14 +80,6 @@ if not domains:
     raise SystemExit(0)
 print(random.choice(domains).get("domain_id", ""), end="")
 '
-}
-
-pick_model() {
-  if [ -n "$FORCE_MODEL_PROVIDER" ] && [ -n "$FORCE_MODEL_NAME" ]; then
-    printf '%s:%s' "$FORCE_MODEL_PROVIDER" "$FORCE_MODEL_NAME"
-    return
-  fi
-  pick_random_item "${MODEL_CANDIDATES[@]}"
 }
 
 check_api_health() {
@@ -324,10 +305,6 @@ if [ -z "$DOMAIN_ID" ]; then
   log "No active domains found, cannot run smoke test"
   exit 1
 fi
-
-MODEL_PAIR="$(pick_model)"
-MODEL_PROVIDER="${MODEL_PAIR%%:*}"
-MODEL_NAME="${MODEL_PAIR#*:}"
 
 TASK_TYPES_TO_RUN=()
 if [ -n "$FORCE_TASK_TYPE" ]; then

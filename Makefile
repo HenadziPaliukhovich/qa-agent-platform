@@ -2,7 +2,8 @@
 
 DEFAULT_DOMAIN_ID := 11111111-1111-1111-1111-111111111111
 DEFAULT_MODEL_PROVIDER := ollama
-DEFAULT_MODEL_NAME := llama3
+# Empty: the default model of the LLM gateway.
+DEFAULT_MODEL_NAME ?=
 
 smoke-up:
 	docker compose up -d zookeeper kafka postgres redis

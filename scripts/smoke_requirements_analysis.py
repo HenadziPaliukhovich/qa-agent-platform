@@ -16,7 +16,7 @@ from backend.shared.artifacts import ArtifactPayload
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8001")
 DOMAIN_ID = os.getenv("DOMAIN_ID", "11111111-1111-1111-1111-111111111111")
 MODEL_PROVIDER = os.getenv("MODEL_PROVIDER", "ollama")
-MODEL_NAME = os.getenv("MODEL_NAME", "llama3")
+MODEL_NAME = os.getenv("MODEL_NAME")
 
 CASES = [
     {
@@ -139,7 +139,7 @@ def get_json(url: str) -> dict:
         return json.load(response)
 
 
-def wait_for_result(task_id: str, timeout_seconds: int = 180) -> dict:
+def wait_for_result(task_id: str, timeout_seconds: int = 1200) -> dict:
     deadline = time.time() + timeout_seconds
     url = f"{BASE_URL}/api/tasks/{task_id}/result"
 
