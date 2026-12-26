@@ -10,6 +10,8 @@ count() { sql "select (select count(*) from tasks) || ' tasks, ' || (select coun
 before="$(count)"
 ./scripts/backup.sh
 copy="$(ls -t "${BACKUP_PATH:-backups}"/qa-*.dump | head -n 1)"
+if docker compose exec -T -e PGPASSWORD=wrong backup bash /scripts/backup.sh once 2>/dev/null; then echo "FAILED: a copy without access" >&2; exit 1; fi
+[ -z "$(docker compose exec -T backup find /backups -name '*.part')" ] || { echo "FAILED: a failed copy left a file" >&2; exit 1; }
 sql "insert into domains (domain_id, name, slug) values (gen_random_uuid(), 'Later', 'later-$RANDOM')"
 
 ./scripts/restore.sh "$copy" --yes

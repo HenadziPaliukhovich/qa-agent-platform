@@ -61,7 +61,9 @@ jobs:
           docker compose version
 
       - name: Upgrade a database of the first version
-        run: bash scripts/test_upgrade.sh
+        run: |
+          bash scripts/test_keep_data.sh
+          bash scripts/test_upgrade.sh
 
       - name: Build and start API stack
         run: |

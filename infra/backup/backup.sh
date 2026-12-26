@@ -16,7 +16,9 @@ newest_age() {
 }
 
 backup() {
-  local file="$DIR/qa-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  file="$DIR/qa-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  # A failed attempt leaves nothing behind: many of them would fill the disk.
+  trap 'rm -f "$file.part"' EXIT
   # Under another name until it is complete and readable.
   pg_dump -Fc -f "$file.part"
   pg_restore --list "$file.part" >/dev/null
