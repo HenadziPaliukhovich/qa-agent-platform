@@ -293,8 +293,6 @@ def _ensure_domain_slug_available(cur, slug: str, exclude_domain_id: str | None 
         )
 
 
-
-
 def _describe_domain(cur, domain_row) -> dict:
     """Domain description and policies that the orchestrator gives to the model."""
     cur.execute(
@@ -452,8 +450,8 @@ def health():
     }
 
 
-def queue_answers():
-    """The producer closes idle connections, so a new connection tells more than its state."""
+def queue_answers() -> bool:
+    """A new connection: the producer closes idle ones, and is created again with the next task when it is missing."""
     host, _, port = KAFKA_BOOTSTRAP_SERVERS.split(",")[0].rpartition(":")
     try:
         socket.create_connection((host, int(port)), timeout=2).close()
@@ -473,7 +471,7 @@ def ready():
     except Exception as e:
         logger.error("The database is unavailable: %s", e)
         problems.append("database")
-    if producer is None or not queue_answers():
+    if not queue_answers():
         problems.append("queue")
     return JSONResponse({"status": "unavailable" if problems else "ready", "problems": problems}, 503 if problems else 200)
 

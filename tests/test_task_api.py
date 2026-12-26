@@ -255,3 +255,16 @@ def test_forwarding_to_a_stopped_service(client, monkeypatch):
     response = client.get("/api/knowledge/documents")
     assert response.status_code == 502
     assert response.json()["detail"]["error"]["code"] == "service_unavailable"
+
+
+def test_ready_tells_what_is_missing(client, monkeypatch):
+    monkeypatch.setattr(task_api, "queue_answers", lambda: True)
+    assert client.get("/ready").json() == {"status": "ready", "problems": []}
+
+    def no_database():
+        raise OSError("refused")
+
+    monkeypatch.setattr(task_api, "get_conn", no_database)
+    monkeypatch.setattr(task_api, "queue_answers", lambda: False)
+    response = client.get("/ready")
+    assert (response.status_code, response.json()["problems"]) == (503, ["database", "queue"])

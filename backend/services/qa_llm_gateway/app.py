@@ -383,7 +383,7 @@ def generate(req: GenerateRequest) -> GenerateResponse:
             del _generations[task_id]
     payload = extract_json_from_text(text)
     if not isinstance(payload, dict):
-        logger.warning("Model %s returned no JSON object: %.200s", model_name, text)
+        logger.warning("Model %s returned no JSON object but %s characters of text", model_name, len(text))
         raise HTTPException(status_code=502, detail="Model response is not a JSON object")
 
     return GenerateResponse(

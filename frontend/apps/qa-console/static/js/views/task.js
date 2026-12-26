@@ -58,6 +58,7 @@ function drawResult(result) {
   const fields = resultFields(result);
   const isShort = ([name]) => CHOICES[name] || name === 'readiness_score';
   return html`
+    <h2 class="visually-hidden">Result</h2>
     <div class="card result">
       ${result.summary ? html`<section class="result-field wide-field"><h3>Summary</h3><p class="lead">${result.summary}</p></section>` : ''}
       ${fields.some(isShort) ? html`<div class="verdicts">${fields.filter(isShort).map(drawField)}</div>` : ''}

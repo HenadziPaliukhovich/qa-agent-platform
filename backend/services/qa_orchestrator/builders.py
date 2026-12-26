@@ -273,12 +273,9 @@ def build_test_plan_artifact(event: dict, llm_output: dict, provider: str, model
         scope_out=_normalize_text_list(llm_output.get("scope_out", [])),
         test_levels=_normalize_text_list(llm_output.get("test_levels", [])),
         priority_matrix=_normalize_text_list(llm_output.get("priority_matrix", [])),
-        dependencies=_normalize_text_list(llm_output.get("dependencies", [])),
-        env_requirements=_normalize_text_list(llm_output.get("env_requirements", [])),
-        test_data_needs=_normalize_text_list(llm_output.get("test_data_needs", [])),
-        entry_criteria=_normalize_text_list(llm_output.get("entry_criteria", [])),
-        exit_criteria=_normalize_text_list(llm_output.get("exit_criteria", [])),
-        staffing_notes=_normalize_text_list(llm_output.get("staffing_notes", [])),
+        **text_lists(
+            llm_output, "env_requirements", "test_data_needs", "entry_criteria", "exit_criteria", "staffing_notes", "dependencies",
+        ),
         risks=_normalize_risk_strings(llm_output.get("risks", [])),
         generated_by=build_generated_by(provider, model_name, "test_plan"),
     )
