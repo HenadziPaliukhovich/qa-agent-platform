@@ -13,8 +13,8 @@ PROMPT_BUDGET = max(1000, NUM_CTX - NUM_PREDICT - INSTRUCTIONS)
 
 
 def estimate_tokens(text: str) -> int:
-    """A careful estimate: about 4 characters per token in English, 2.5 in Cyrillic, fewer for digits and symbols."""
+    """A careful estimate, checked with llama3.2 and qwen2.5 on English, Russian and tables with many digits."""
     other_letters = len(re.findall(r"[^\x00-\x7f]", text))
     symbols = len(re.findall(r"[^A-Za-z\s\u0080-\U0010ffff]", text))
     latin = len(text) - other_letters - symbols
-    return int(latin / 3.8 + other_letters / 2.4 + symbols / 1.5) + 1
+    return int(latin / 3.8 + other_letters / 2.4 + symbols) + 1

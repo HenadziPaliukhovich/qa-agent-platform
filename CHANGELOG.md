@@ -25,6 +25,7 @@ The first version for daily use by a team. How to upgrade: [README](README.md#up
 - Daily backups with rotation, restore, a copy before every upgrade, retention.
 - HTTPS with Caddy, security headers, limits for requests, memory and logs, containers with fewer rights.
 - An evaluation set for models and prompts.
+- A warning about defect keys and numbers in an answer that are neither in the task nor in the documents.
 - Dark theme and a new layout for computer and phone.
 
 ### Changed
@@ -32,7 +33,7 @@ The first version for daily use by a team. How to upgrade: [README](README.md#up
 - The search ranks fragments by BM25 and understands word forms in English and Russian.
 - Domain and shared documents compete for the same place in the prompt, and the prompt never exceeds the context of the model.
 - A task whose text does not fit into the context is refused instead of being cut silently.
-- The same point no longer appears in several fields of an analysis or a review. Russian answers contain fewer English words.
+- The same point no longer appears in several fields of an analysis or a review.
 
 ### Fixed
 

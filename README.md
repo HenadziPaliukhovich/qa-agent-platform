@@ -176,7 +176,20 @@ pip install -r requirements-dev.txt
 OLLAMA_URL=http://127.0.0.1:11434 python -m evals.run --model llama3.2:3b --out evals/results/llama.json
 ```
 
-<!-- results -->
+The changes of version 1.0 in the prompts and in the processing of the answers were measured with `llama3.2:3b` on eight of the twelve tasks, one run each:
+
+| Check | Before | After |
+|---|---|---|
+| Complete structure | 1.00 | 1.00 |
+| Language | 0.88 | 0.88 |
+| No invented numbers | 1.00 | 1.00 |
+| No invented names | 0.88 | 1.00 |
+| Required topics | 0.85 | 0.94 |
+| No repetitions or placeholders | 0.75 | 1.00 |
+| Known facts (3 tasks) | 1.00 | 1.00 |
+| All 51 checks | 0.90 | 0.97 |
+
+Read this with care: the prompts were improved with the same tasks, and one run of a model differs from the next. The rules do not see whether a test case makes sense: in the same runs the model confused the purchase limit with the balance of the account. Russian answers of this model still contain a damaged word now and then. A result is a draft until a person has read it. The console names defect keys and, in reports and release decisions, numbers that are neither in the task nor in the documents.
 
 ## API
 
