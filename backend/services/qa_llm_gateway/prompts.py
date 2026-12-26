@@ -5,6 +5,7 @@ Field descriptions are also written into the prompt, because the model does not 
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -221,6 +222,15 @@ def _describe(schema: dict[str, Any], indent: str = "") -> list[str]:
     return lines
 
 
+def _answer_language(task_input: str) -> str:
+    """Name the language when the alphabet shows it: small models otherwise pick a random one."""
+    task_text = task_input.split("ADDITIONAL DOMAIN CONTEXT:")[0].lower()
+    cyrillic = len(re.findall("[а-яёіїєґ]", task_text))
+    if cyrillic * 2 > len(re.findall("[a-z]", task_text)):
+        return "Ukrainian" if re.search("[іїєґ]", task_text) else "Russian"
+    return "the language of the title and the requirement above"
+
+
 def build_prompt(task_type: str | None, task_input: str) -> str:
     task = get_task(task_type)
     return "\n".join([
@@ -235,5 +245,5 @@ def build_prompt(task_type: str | None, task_input: str) -> str:
         f"Input: {task_input}",
         "",
         # Small models follow this only at the very end.
-        "Write every text of the answer in the language of the title and the requirement above.",
+        f"Write every text of the answer in {_answer_language(task_input)}.",
     ])

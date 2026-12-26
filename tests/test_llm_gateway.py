@@ -5,7 +5,7 @@ import requests
 from fastapi.testclient import TestClient
 
 from backend.services.qa_llm_gateway import app as gateway
-from backend.services.qa_llm_gateway.prompts import TASKS
+from backend.services.qa_llm_gateway.prompts import TASKS, build_prompt
 
 client = TestClient(gateway.app)
 
@@ -163,3 +163,13 @@ def test_models_reports_that_ollama_is_down(monkeypatch):
 def test_risks_are_asked_with_a_description():
     risk = TASKS["test_plan"]["schema"]["properties"]["risks"]["items"]
     assert risk["required"] == ["title", "severity", "description"]
+
+
+@pytest.mark.parametrize("text, language", [
+    ("Игрок платит картой через PayHub", "Russian"),
+    ("Гравець платить карткою і отримує фішки", "Ukrainian"),
+    ("Player pays by card", "the language of the title and the requirement above"),
+])
+def test_prompt_names_the_answer_language(text, language):
+    prompt = build_prompt("test_plan", f"TITLE:\n{text}\n\nADDITIONAL DOMAIN CONTEXT:\nEnglish rules, правила")
+    assert prompt.endswith(f"in {language}.")
