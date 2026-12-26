@@ -20,3 +20,6 @@ add() {
 chmod 600 .env
 add POSTGRES_PASSWORD "$(random 32)"
 add ADMIN_PASSWORD "$(random 16)"
+
+# Made here, because Docker would create the folder for root, and its copies could not be read for a restore.
+mkdir -p "$(sed -n 's/^BACKUP_PATH=//p' .env | tail -n 1 | grep . || echo ./backups)"

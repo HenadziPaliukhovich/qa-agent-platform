@@ -60,6 +60,8 @@ backup_once() {
   mkdir -p "$BACKUP_DIR"
   echo "Saving a copy of the database to $file"
   pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -Fc -f "$file.part"
+  # The person who owns the folder has to read the copy for a restore.
+  chown --reference="$BACKUP_DIR" "$file.part"
   mv "$file.part" "$file"
 }
 

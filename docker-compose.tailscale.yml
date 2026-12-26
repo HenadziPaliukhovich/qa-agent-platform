@@ -1,0 +1,10 @@
+# For a computer in a Tailscale network: `tailscale serve` on it provides HTTPS, and only devices of that
+# network can open the console. In .env add this file to COMPOSE_FILE, for example:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
+# Then: tailscale serve --bg --https=443 http://127.0.0.1:8001
+services:
+  qa_task_api:
+    environment:
+      HTTPS_ONLY: "true"
+      # The port is open only on 127.0.0.1, and Tailscale replaces the X-Forwarded-* headers of the client.
+      FORWARDED_ALLOW_IPS: "*"
