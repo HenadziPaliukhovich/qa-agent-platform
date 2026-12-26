@@ -89,6 +89,21 @@ DOMAIN=qa.example.com
 
 Run `./scripts/start-all.sh`. Caddy gets a certificate and renews it; ports 80 and 443 must be reachable. The database, the queue and the internal services are never published. Do not open the port of the console itself to a network: passwords would travel unencrypted.
 
+### Only for your own devices: Tailscale
+
+Without a domain and open ports: install [Tailscale](https://tailscale.com) on this computer and on the other devices, and add `docker-compose.tailscale.yml` to `COMPOSE_FILE` in `.env`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
+```
+
+```bash
+./scripts/start-all.sh
+tailscale serve --bg --https=443 http://127.0.0.1:8001
+```
+
+The console opens at `https://<computer>.<network>.ts.net` for devices of your Tailscale network. The login works only over this address.
+
 ### Settings
 
 `.env` next to `docker-compose.yml`. Run `./scripts/start-all.sh` after a change.
