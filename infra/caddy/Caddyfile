@@ -1,0 +1,8 @@
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy qa_task_api:8001
+	log {
+		output stdout
+		format json
+	}
+}
