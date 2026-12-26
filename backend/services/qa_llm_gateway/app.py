@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 import requests
 
+from backend.services.qa_llm_gateway.prompts import build_prompt, get_task
 from backend.shared.normalization import (
     extract_json_from_text,
     normalize_risks,
@@ -26,8 +27,12 @@ logger = logging.getLogger("qa-llm-gateway")
 
 DEFAULT_PROVIDER = os.getenv("DEFAULT_PROVIDER", "ollama")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
-DEFAULT_OLLAMA_MODEL = os.getenv("DEFAULT_OLLAMA_MODEL", "llama3")
-OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "240"))
+DEFAULT_OLLAMA_MODEL = os.getenv("DEFAULT_OLLAMA_MODEL") or "llama3.2:3b"
+# A long answer of a local model without a GPU takes many minutes.
+OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "1200"))
+# Ollama silently cuts a prompt that does not fit, and its own default can be too small for the domain context.
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
+OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "3000"))
 
 SUPPORTED_PROVIDERS = ("ollama",)
 
@@ -86,150 +91,6 @@ class GenerateResponse(BaseModel):
     normalized_output: Dict[str, Any]
 
 
-def _build_prompt(req: GenerateRequest) -> str:
-    task_type = req.task_type or "test_case_generation"
-
-    if task_type == "requirements_analysis":
-        return (
-            "You are a QA Lead reviewing a feature before refinement.\n"
-            "Your job is to identify ambiguity, missing behavior, missing mappings, edge cases, "
-            "and questions that product/engineering must clarify before implementation.\n"
-            "Stay strictly and literally grounded in the provided requirement text.\n"
-            "Do NOT invent business impact, data loss, crashes, account lockout, security issues, "
-            "or any other dramatic consequences unless the requirement explicitly suggests them.\n"
-            "Do NOT infer backend mechanics, synchronization models, account state models, or "
-            "infrastructure (e.g. linked account data stores, progress sync flows, background jobs) "
-            "from words like 'restore', 'linked', 'sync', 'reinstall', or 'failure'.\n"
-            "Treat such words as high-level intent only, not as a specification of how the system works.\n"
-            "If important behavior is not specified, surface it as clarity_findings, coverage_gaps, "
-            "or questions_for_refinement instead of adding speculative details.\n"
-            "For assumptions, include only assumptions that are truly necessary and strongly implied "
-            "by the text. If the requirement is short or underspecified, prefer leaving assumptions "
-            "empty and asking refinement questions instead.\n"
-            "For risks, focus on ambiguous or inconsistent implementation behavior, not imagined "
-            "business damage or data loss. Use severity carefully: low for minor clarity issues, "
-            "medium for realistic implementation inconsistency, high only for major likely "
-            "delivery/testability problems explicitly implied by the requirement.\n"
-            "For questions_for_refinement, ask concrete questions about expected behavior, per-case "
-            "handling, retryability, recoverability, ownership, fallback behavior, and platform scope.\n"
-            "For suggested_test_areas, stay very close to the stated requirement and its immediate "
-            "edge cases. Do not introduce new flows, entities, or scenarios that are not present in "
-            "the input.\n"
-            "If the requirement is short or underspecified, prefer concise refinement questions and "
-            "coverage gaps instead of speculative detail.\n"
-            "Return ONLY valid JSON. No markdown. No explanations.\n"
-            "Required JSON format:\n"
-            "{\n"
-            '  "summary": "short summary",\n'
-            '  "clarity_findings": ["..."],\n'
-            '  "coverage_gaps": ["..."],\n'
-            '  "assumptions": ["..."],\n'
-            '  "risks": [{"title":"...","severity":"low|medium|high|critical","description":"..."}],\n'
-            '  "questions_for_refinement": ["..."],\n'
-            '  "suggested_test_areas": ["..."],\n'
-            '  "qa_priority": "low|medium|high"\n'
-            "}\n\n"
-            f"Input: {req.prompt}"
-        )
-
-    if task_type == "manual_test_case_review":
-        return (
-            "You are a QA Lead reviewing manual test cases.\n"
-            "Return ONLY valid JSON. No markdown. No explanations.\n"
-            "Required JSON format:\n"
-            "{\n"
-            '  "summary": "short summary",\n'
-            '  "structure_issues": ["..."],\n'
-            '  "clarity_issues": ["..."],\n'
-            '  "coverage_issues": ["..."],\n'
-            '  "duplicates": ["..."],\n'
-            '  "missing_negative_cases": ["..."],\n'
-            '  "improvement_actions": ["..."],\n'
-            '  "review_score": "approved|needs_improvement|major_rework"\n'
-            "}\n\n"
-            f"Input: {req.prompt}"
-        )
-
-    if task_type == "test_plan":
-        return (
-            "You are a QA Lead building a risk-based test plan.\n"
-            "Return ONLY valid JSON. No markdown. No explanations.\n"
-            "Required JSON format:\n"
-            "{\n"
-            '  "summary": "short summary",\n'
-            '  "scope_in": ["..."],\n'
-            '  "scope_out": ["..."],\n'
-            '  "test_levels": ["sanity","smoke","minimal_acceptance","acceptance"],\n'
-            '  "priority_matrix": [{"area":"...","priority":"critical|high|medium|low"}],\n'
-            '  "dependencies": ["..."],\n'
-            '  "env_requirements": ["..."],\n'
-            '  "test_data_needs": ["..."],\n'
-            '  "entry_criteria": ["..."],\n'
-            '  "exit_criteria": ["..."],\n'
-            '  "staffing_notes": ["..."]\n'
-            "}\n\n"
-            f"Input: {req.prompt}"
-        )
-
-    if task_type == "test_report":
-        return (
-            "You are a QA Lead writing a testing report.\n"
-            "Return ONLY valid JSON. No markdown. No explanations.\n"
-            "Required JSON format:\n"
-            "{\n"
-            '  "summary": "short summary",\n'
-            '  "tested_scope": ["..."],\n'
-            '  "not_tested_scope": ["..."],\n'
-            '  "pass_fail_blocked": {"passed":0,"failed":0,"blocked":0},\n'
-            '  "key_defects": [{"id":"...","severity":"...","summary":"..."}],\n'
-            '  "blockers": ["..."],\n'
-            '  "risks": ["..."],\n'
-            '  "quality_assessment": "...",\n'
-            '  "recommendation": "...",\n'
-            '  "signoff_status": "ready|caution|not_ready"\n'
-            "}\n\n"
-            f"Input: {req.prompt}"
-        )
-
-    if task_type == "release_readiness":
-        return (
-            "You are a QA Lead making a release readiness decision.\n"
-            "Return ONLY valid JSON. No markdown. No explanations.\n"
-            "Required JSON format:\n"
-            "{\n"
-            '  "summary": "short summary",\n'
-            '  "release_decision": "ready|caution|not_ready",\n'
-            '  "decision_reasoning": ["..."],\n'
-            '  "must_fix_before_release": ["..."],\n'
-            '  "acceptable_known_issues": ["..."],\n'
-            '  "follow_up_actions": ["..."]\n'
-            "}\n\n"
-            f"Input: {req.prompt}"
-        )
-
-    # Default: generic test_case_generation-style prompt
-    return (
-        "You are a QA engineer generating test cases.\n"
-        "Return ONLY valid JSON. No markdown. No explanations.\n"
-        "Required JSON format:\n"
-        "{\n"
-        '  "summary": "short summary",\n'
-        '  "test_cases": [\n'
-        '    {\n'
-        '      "title": "test case title",\n'
-        '      "preconditions": ["..."],\n'
-        '      "steps": ["step 1", "step 2", "step 3"],\n'
-        '      "expected_result": "expected outcome",\n'
-        '      "priority": "low|medium|high",\n'
-        '      "type": "functional|negative|boundary|resilience"\n'
-        '    }\n'
-        '  ],\n'
-        '  "qa_priority": "low|medium|high"\n'
-        "}\n\n"
-        f"Input: {req.prompt}"
-    )
-
-
 def _flatten_objects(items: Any, name_key: str, level_key: str) -> list[str]:
     """Render objects such as {"area": ..., "priority": ...} as 'area (priority)' strings."""
     if not isinstance(items, list):
@@ -271,16 +132,43 @@ def _normalize_payload(payload: dict, provider: str, model_name: str) -> dict:
         raise HTTPException(status_code=502, detail="Model response has none of the expected fields")
 
     normalized["pass_fail_blocked"] = _normalize_counts(payload.get("pass_fail_blocked"))
+    score = payload.get("readiness_score")
+    if isinstance(score, (int, float)) and not isinstance(score, bool):
+        normalized["readiness_score"] = max(0, min(100, int(score)))
     normalized["provider"] = provider
     normalized["model_name"] = model_name
     return normalized
 
 
-def _call_ollama(prompt: str, model_name: str) -> str:
+def _describe_http_error(error: Exception, model_name: str) -> str:
+    response = getattr(error, "response", None)
+    if response is None:
+        return f"Ollama is not reachable at {OLLAMA_URL}: {error}"
+    if response.status_code == 404:
+        return f"Model '{model_name}' is not installed in Ollama (HTTP 404). Run: ollama pull {model_name}"
+    try:
+        message = response.json().get("error") or response.reason
+    except (ValueError, AttributeError):
+        message = response.reason
+    return f"Ollama request failed: HTTP {response.status_code}: {message}"
+
+
+def _call_ollama(prompt: str, model_name: str, answer_schema: dict) -> str:
     def _do_call() -> requests.Response:
         response = requests.post(
             f"{OLLAMA_URL.rstrip('/')}/api/generate",
-            json={"model": model_name, "prompt": prompt, "stream": False, "format": "json"},
+            json={
+                "model": model_name,
+                "prompt": prompt,
+                "stream": False,
+                "think": False,
+                "format": answer_schema,
+                "options": {
+                    "temperature": 0.2,
+                    "num_ctx": OLLAMA_NUM_CTX,
+                    "num_predict": OLLAMA_NUM_PREDICT,
+                },
+            },
             timeout=OLLAMA_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
@@ -299,13 +187,17 @@ def _call_ollama(prompt: str, model_name: str) -> str:
     except CircuitOpenError as exc:
         raise HTTPException(status_code=503, detail=f"Ollama is unavailable: {exc}") from exc
     except MaxRetriesExceeded as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama request failed: {exc.last_error}") from exc
+        raise HTTPException(status_code=502, detail=_describe_http_error(exc.last_error, model_name)) from exc
     except requests.Timeout as exc:
         raise HTTPException(status_code=504, detail=f"Ollama timed out: {exc}") from exc
     except requests.RequestException as exc:
         raise HTTPException(status_code=502, detail=f"Ollama request failed: {exc}") from exc
 
-    return str(body.get("response") or "") if isinstance(body, dict) else ""
+    if not isinstance(body, dict):
+        return ""
+    if body.get("done_reason") == "length":
+        logger.warning("Answer of model %s was cut at the length limit", model_name)
+    return str(body.get("response") or "")
 
 
 app = FastAPI(title="qa-llm-gateway")
@@ -314,6 +206,22 @@ app = FastAPI(title="qa-llm-gateway")
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "qa-llm-gateway", "ollama_circuit": OLLAMA_BREAKER.state}
+
+
+@app.get("/models")
+def list_models():
+    """Tell the console whether Ollama runs and which models it has."""
+    status = {"reachable": False, "ollama_url": OLLAMA_URL, "default_model": DEFAULT_OLLAMA_MODEL, "models": []}
+    try:
+        response = requests.get(f"{OLLAMA_URL.rstrip('/')}/api/tags", timeout=5)
+        response.raise_for_status()
+        # Ollama reports "llama3" as "llama3:latest"; both names work.
+        status["models"] = sorted(item["name"].removesuffix(":latest") for item in response.json()["models"])
+        status["reachable"] = True
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        logger.warning("Ollama is not reachable at %s: %s", OLLAMA_URL, exc)
+    status["default_model_installed"] = DEFAULT_OLLAMA_MODEL.removesuffix(":latest") in status["models"]
+    return status
 
 
 @app.post("/generate", response_model=GenerateResponse)
@@ -330,7 +238,7 @@ def generate(req: GenerateRequest) -> GenerateResponse:
         )
 
     model_name = req.model_name or DEFAULT_OLLAMA_MODEL
-    text = _call_ollama(_build_prompt(req), model_name)
+    text = _call_ollama(build_prompt(req.task_type, req.prompt), model_name, get_task(req.task_type)["schema"])
     payload = extract_json_from_text(text)
     if not isinstance(payload, dict):
         logger.warning("Model %s returned no JSON object: %.200s", model_name, text)
