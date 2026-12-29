@@ -11,6 +11,7 @@ from backend.shared.artifacts import (
     QaTestPlan,
     QaTestReport,
 )
+from backend.shared.grounding import numbers, texts
 from backend.shared.normalization import (
     dedupe_preserve_order,
     extract_json_from_text,
@@ -283,16 +284,16 @@ def build_test_plan_artifact(event: dict, llm_output: dict, provider: str, model
 
 
 def _reported_counts(event: dict, llm_output: dict) -> dict:
-    """Numbers entered by the user win over the numbers copied by the model."""
+    """The numbers entered by the user. The model may only copy numbers from a text, such as the notes."""
     input_data = get_effective_input_data(event)
-    counts = llm_output.get("pass_fail_blocked")
-    counts = dict(counts) if isinstance(counts, dict) else {}
     entered = input_data.get("observed_results")
     if isinstance(entered, dict):
-        for key in ("passed", "failed", "blocked"):
-            if isinstance(entered.get(key), int):
-                counts[key] = entered[key]
-    return counts
+        counts = {key: entered[key] for key in ("passed", "failed", "blocked") if isinstance(entered.get(key), int)}
+        if counts:
+            return counts
+    copied = llm_output.get("pass_fail_blocked")
+    known = numbers("\n".join(texts(input_data)))
+    return {key: value for key, value in copied.items() if value in known} if isinstance(copied, dict) else {}
 
 
 def _entered_list(event: dict, key: str) -> list[str] | None:
@@ -303,9 +304,16 @@ def _entered_list(event: dict, key: str) -> list[str] | None:
     return None
 
 
+# English, Russian and Ukrainian names of the severities that stop a release.
+_BLOCKING_SEVERITY = re.compile(
+    r"\b(high|critical|blocker|высок(ий|ая|ое)|критическ(ий|ая|ое)|критичн(ый|ая|ое|ий|а)|критично|блокер|блокирующ(ий|ая|ее)"
+    r"|висок(ий|а|е)|блокуюч(ий|а|е))\b",
+    re.IGNORECASE,
+)
+
+
 def _has_blocking_defect(event: dict) -> bool:
-    defects = _entered_list(event, "open_defects") or []
-    return any(re.search(r"\b(high|critical|blocker)\b", defect, re.IGNORECASE) for defect in defects)
+    return any(_BLOCKING_SEVERITY.search(defect) for defect in _entered_list(event, "open_defects") or [])
 
 
 def build_test_report_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:

@@ -155,6 +155,8 @@ def normalize_text(value: Any) -> str:
     - Collapses whitespace
     - Fixes word merges common in local LLM output
     """
+    if value is None:
+        return ""
     if not isinstance(value, str):
         value = str(value)
 
@@ -193,7 +195,7 @@ def normalize_text_list(items: Any) -> list[str]:
 
     normalized: list[str] = []
     for item in items:
-        value = normalize_text(item if isinstance(item, str) else str(item))
+        value = normalize_text(item)
         if value:
             normalized.append(value.rstrip("."))
 
@@ -202,6 +204,8 @@ def normalize_text_list(items: Any) -> list[str]:
 
 def normalize_steps(raw_steps: Any) -> list[str]:
     """Normalise test-case step list. Repeated steps are kept: they are part of the scenario."""
+    if isinstance(raw_steps, str):
+        raw_steps = raw_steps.splitlines()
     if not isinstance(raw_steps, list):
         return []
     steps = (normalize_text(step).rstrip(".") for step in raw_steps)
@@ -320,14 +324,14 @@ def normalize_test_cases(raw_test_cases: Any) -> list[dict]:
             continue
 
         if isinstance(item, dict):
-            title = normalize_text(str(item.get("title", "")))
+            title = normalize_text(item.get("title"))
             if not title:
                 continue
             entry = {
-                "id": str(item.get("id", f"TC-{index:03d}")).strip() or f"TC-{index:03d}",
+                "id": str(item.get("id") or "").strip() or f"TC-{index:03d}",
                 "title": title,
                 "steps": normalize_steps(item.get("steps", [])),
-                "expected_result": normalize_text(str(item.get("expected_result", ""))),
+                "expected_result": normalize_text(item.get("expected_result")),
             }
             preconditions = normalize_text_list(item.get("preconditions"))
             if preconditions:
@@ -340,6 +344,14 @@ def normalize_test_cases(raw_test_cases: Any) -> list[dict]:
                 entry["type"] = case_type
             normalized.append(entry)
 
+    # The console and the files for other tools tell test cases apart by the ID.
+    used_ids: set[str] = set()
+    for entry in normalized:
+        number = len(normalized)
+        while entry["id"] in used_ids:
+            number += 1
+            entry["id"] = f"TC-{number:03d}"
+        used_ids.add(entry["id"])
     return normalized
 
 

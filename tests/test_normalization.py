@@ -54,3 +54,14 @@ def test_cut_answer_keeps_the_complete_part(text, expected):
 @pytest.mark.parametrize("text", ["PayHub on iPhone and iOS", "Client crashes or data loss", "userId"])
 def test_normalize_text_keeps_names_and_meaning(text):
     assert normalize_text(text) == text
+
+
+def test_test_cases_have_different_ids_and_no_none():
+    cases = normalize_test_cases([
+        {"title": "One"}, {"title": None}, {"id": "TC-001", "title": "Two", "steps": "Open\nPay", "expected_result": None},
+        {"id": None, "title": "Three"}, {"id": "TC-004", "title": "Four"},
+    ])
+    assert [case["title"] for case in cases] == ["One", "Two", "Three", "Four"]
+    assert len({case["id"] for case in cases}) == 4
+    assert cases[1]["steps"] == ["Open", "Pay"]
+    assert cases[1]["expected_result"] == ""
