@@ -216,6 +216,10 @@ export async function newTaskView(root, page) {
   onSubmit(form, async data => {
     const manual = data.get('context_scope') === 'manual_selection';
     if (manual && !chosenDocuments.size) throw new Error('Choose at least one document, or let the console find the best matches.');
+    // The browser accepts a field with only spaces.
+    const input = readInput();
+    const missing = TASK_TYPES[type].fields.filter(field => field.required && !input[field.name]?.length);
+    if (missing.length) throw new Error(`Fill in: ${missing.map(field => field.label).join(', ')}.`);
     const [provider, model] = (data.get('model') || 'ollama ').split(' ');
     const created = await api('/api/tasks', 'POST', {
       domain_id: data.get('domain_id') || null,
@@ -224,7 +228,7 @@ export async function newTaskView(root, page) {
       task_type: type,
       context_scope: data.get('context_scope'),
       selected_context_ids: manual ? [...chosenDocuments] : [],
-      input: readInput(),
+      input,
       model_provider: provider,
       model_name: model || null,
     });

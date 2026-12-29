@@ -280,6 +280,8 @@ legend { padding: 0; font-weight: 600; font-size: 14px; }
 .table td .muted { font-size: 13.5px; }
 .table td select { min-height: 34px; padding: 4px 8px; width: auto; font-size: 14px; }
 .tasks td:not(:first-child) { white-space: nowrap; }
+/* A long name of a domain or a person must leave room for the title. */
+.tasks td:nth-child(3), .tasks td:nth-child(4) { max-width: 200px; white-space: normal; overflow-wrap: break-word; }
 .row-actions { text-align: right; white-space: nowrap; }
 .inactive td:not(.row-actions) { opacity: .6; }
 .empty-row { padding: 20px; color: var(--muted); text-align: center; }
@@ -369,6 +371,8 @@ dialog form { display: grid; gap: 14px; }
 .dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .secret { padding: 14px; border-radius: 8px; background: var(--sunken); font: 600 19px/1.4 ui-monospace, Menlo, Consolas, monospace; text-align: center; user-select: all; overflow-wrap: anywhere; }
 #toasts { position: fixed; z-index: 40; right: 20px; bottom: 20px; display: grid; gap: 8px; width: min(400px, calc(100vw - 32px)); }
+/* Above the bar with the button that a message may be about. */
+body:has(.save-bar) #toasts { bottom: 100px; }
 .toast { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 8px 16px; border-radius: var(--radius); background: #232b3a; color: #fff; box-shadow: var(--shadow-high); overflow-wrap: anywhere; }
 .toast.success { border-left: 4px solid #35b272; }
 .toast.error { border-left: 4px solid #f0645a; }
@@ -435,6 +439,7 @@ dialog form { display: grid; gap: 14px; }
   .stacked .row-actions .icon-button { position: absolute; top: 8px; right: 8px; }
   .stacked tr:has(.icon-button) td:first-child { padding-right: 40px; }
   #toasts { right: 16px; bottom: 76px; }
+  body:has(.save-bar) #toasts { bottom: 200px; }
   .save-bar { bottom: 62px; }
   .save-bar .button { flex: 1; }
   input, textarea, select { font-size: 16px; }

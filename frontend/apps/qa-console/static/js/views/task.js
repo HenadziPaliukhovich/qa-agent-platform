@@ -360,6 +360,16 @@ export async function taskView(root, page) {
     if (page.isOpen()) await draw();
   }
 
+  /** Sends a decision about the version on this page. When there is a newer one, shows it together with the message. */
+  async function change(address, payload) {
+    try {
+      return await api(address, 'POST', payload);
+    } catch (error) {
+      if (error.code === 'version_conflict') await refresh();
+      throw error;
+    }
+  }
+
   // Follow a running task until it ends. A lost connection does not stop this.
   async function follow() {
     if (!page.isOpen() || isFinal(task.state)) return;
@@ -383,12 +393,20 @@ export async function taskView(root, page) {
   const caseIndex = button => Number(button.closest('[data-case]').dataset.case);
   onAction(root, {
     tab: button => { tab = button.dataset.tab; return draw(); },
-    edit: () => { editing = true; tab = 'result'; return draw(); },
+    edit: async () => {
+      // Somebody may have saved a version since this page was opened.
+      task = await api(path);
+      editing = isUsable();
+      tab = 'result';
+      await draw();
+    },
     'edit-cancel': async () => {
       if (!await leave()) return;
       editing = false;
       dirty = false;
       await draw();
+      // After a conflict this shows the version of the other person.
+      await refresh();
     },
     'case-add': () => changeCases((cases, id) => cases.push({ id, title: '', priority: 'medium', type: 'functional', preconditions: [], steps: [], expected_result: '' })),
     'case-copy': button => changeCases((cases, id) => cases.splice(caseIndex(button) + 1, 0, { ...cases[caseIndex(button)], id })),
@@ -398,7 +416,7 @@ export async function taskView(root, page) {
     approval: async () => {
       if (task.approved_by) {
         if (!await confirmDialog('Withdraw the approval?', 'The result becomes a draft again.', 'Withdraw', false)) return;
-        await api(`${path}/approval`, 'POST', { version: task.version, decision: 'revoked' });
+        await change(`${path}/approval`, { version: task.version, decision: 'revoked' });
       } else {
         const comment = await openDialog('Approve this result?', html`
           <form><p>You confirm that version ${task.version} is checked and can be used. A later edit needs a new approval.</p>
@@ -406,7 +424,7 @@ export async function taskView(root, page) {
             <div class="actions end"><button type="button" class="button" data-close>Cancel</button><button type="submit" class="button primary">Approve</button></div></form>
         `, (dialog, close) => onSubmit(dialog.querySelector('form'), data => close({ text: data.get('comment') })));
         if (!comment) return;
-        await api(`${path}/approval`, 'POST', { version: task.version, decision: 'approved', comment: comment.text });
+        await change(`${path}/approval`, { version: task.version, decision: 'approved', comment: comment.text });
         toast('Approved.', 'success');
       }
       await refresh();
@@ -450,7 +468,7 @@ export async function taskView(root, page) {
       go('#/work');
     },
     restore: async button => {
-      const saved = await api(`${path}/versions/${button.dataset.version}/restore?base_version=${task.version}`, 'POST');
+      const saved = await change(`${path}/versions/${button.dataset.version}/restore?base_version=${task.version}`);
       toast(`Restored as version ${saved.version}.`, 'success');
       tab = 'result';
       await refresh();
