@@ -467,6 +467,21 @@ def test_minor_defects_alone_do_not_stop_the_release(services, fields, status):
     assert told == (status == "caution")
 
 
+def test_the_text_does_not_contradict_the_decision_about_minor_defects(services):
+    model_output(
+        services, summary="Релиз не готов к выпуску", release_decision="caution",
+        decision_reasoning=["Есть критический дефект CAB-41", "Прошло 64 теста"],
+        must_fix_before_release=["CAB-41: опечатка в подсказке", "Проверить экспорт"], acceptable_known_issues=[],
+    )
+    event = {"input": {"title": "Релиз", "open_defects": ["CAB-41 low: опечатка в подсказке"]}}
+    artifact = run(make_event("release_readiness", **event))
+    assert artifact["release_decision"] == "caution"
+    assert artifact["summary"].startswith("Выпуск возможен с осторожностью")
+    assert artifact["decision_reasoning"] == ["Все открытые дефекты мелкие или средние, сами по себе они выпуск не останавливают", "Прошло 64 теста"]
+    assert artifact["must_fix_before_release"] == ["Проверить экспорт"]
+    assert artifact["acceptable_known_issues"] == ["CAB-41: опечатка в подсказке"]
+
+
 @pytest.mark.parametrize("fields, counts", [
     ({"observed_results": {"passed": 10}}, (10, 0, 0)),
     ({"notes": "118 cases passed, 2 failed"}, (118, 2, 0)),
