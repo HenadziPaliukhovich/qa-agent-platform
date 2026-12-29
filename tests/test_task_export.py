@@ -4,6 +4,7 @@ import io
 import pytest
 
 from backend.services.qa_task_api.export import CSV_COLUMNS, CSV_EXPORTS, result_to_markdown, test_cases_to_csv as to_csv
+from backend.shared.artifacts import in_reading_order
 
 
 def read_csv(test_cases: list[dict]) -> list[dict]:
@@ -118,3 +119,16 @@ def test_xray_has_one_row_per_step():
 def test_every_csv_neutralizes_formulas(format):
     text = CSV_EXPORTS[format]([{"title": "=1+1", "steps": ["=1+1"], "expected_result": "@SUM(A1)"}])
     assert not any(cell.startswith(("=", "@")) for row in csv.reader(io.StringIO(text)) for cell in row)
+
+
+def test_markdown_shows_what_the_console_shows():
+    result = in_reading_order({
+        "artifact_type": "qa_test_report", "pass_fail_blocked": {"failed": 6, "passed": 118, "blocked": 0}, "domain_id": "dom-1",
+    })
+    text = result_to_markdown("task-1", result, "Релиз 3.4", "Платежи")
+    assert "- Title: Релиз 3.4\n" in text
+    assert "- Domain: Платежи\n" in text
+    assert "## Test results\n\n- Passed: 118\n- Failed: 6\n- Blocked: 0" in text
+    # An editor can change the score, but not this value.
+    analysis = result_to_markdown("task-1", {"artifact_type": "qa_requirement_analysis", "qa_health": "red", "readiness_score": 95})
+    assert "red" not in analysis

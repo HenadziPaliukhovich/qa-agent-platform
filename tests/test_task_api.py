@@ -156,6 +156,19 @@ def test_export(client, db, query, content_type, extension, text):
     assert text in response.text
 
 
+def test_csv_for_a_spreadsheet_names_its_encoding(client, db):
+    stored_task(db, result=BUNDLE)
+    assert client.get("/api/tasks/task-1/export?format=csv").content.startswith("\ufeff".encode())
+    assert client.get("/api/tasks/task-1/export?format=jira").content.startswith(b'"Summary"')
+
+
+def test_markdown_names_the_task_and_the_domain(client, db):
+    stored_task(db, result={**BUNDLE, "domain_id": "dom-1"})
+    db.answer("select name from domains", [("Платежи",)])
+    assert "- Title: T\n- Task: task-1\n" in (text := client.get("/api/tasks/task-1/export").text)
+    assert "- Domain: Платежи\n" in text
+
+
 def test_csv_export_needs_test_cases(client, db):
     stored_task(db, result={"artifact_type": "qa_test_plan"})
     assert client.get("/api/tasks/task-1/export?format=csv").status_code == 400

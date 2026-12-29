@@ -1062,9 +1062,19 @@ def _get_stored_task_or_404(task_id: str) -> tuple[str, dict, dict | None]:
     return row[0], _safe_json_load(row[1]) or {}, in_reading_order(_safe_json_load(row[2]))
 
 
+def _domain_name(domain_id: str | None) -> str:
+    if not domain_id:
+        return ""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("select name from domains where domain_id = %s", (domain_id,))
+            row = cur.fetchone()
+    return row[0] if row else ""
+
+
 @app.get("/api/tasks/{task_id}/export")
 def export_task_result(task_id: str, format: Literal["markdown", "csv", "jira", "testrail", "xray"] = "markdown"):
-    state, _, result = _get_stored_task_or_404(task_id)
+    state, request_payload, result = _get_stored_task_or_404(task_id)
     if state != "completed" or not result:
         raise HTTPException(
             status_code=409,
@@ -1090,8 +1100,14 @@ def export_task_result(task_id: str, format: Literal["markdown", "csv", "jira", 
                 },
             )
         content, media_type, extension = CSV_EXPORTS[format](result["test_cases"]), "text/csv", "csv"
+        if format == "csv":
+            # Without this mark Excel reads the file in the code page of the computer and damages all other letters.
+            content = "\ufeff" + content
     else:
-        content, media_type, extension = result_to_markdown(task_id, result), "text/markdown", "md"
+        input_data = request_payload.get("input") or {}
+        title = str(input_data.get("title") or input_data.get("story_title") or "")
+        content = result_to_markdown(task_id, result, title, _domain_name(result.get("domain_id")))
+        media_type, extension = "text/markdown", "md"
 
     return Response(
         content=content,
