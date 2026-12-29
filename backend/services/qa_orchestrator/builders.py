@@ -11,7 +11,7 @@ from backend.shared.artifacts import (
     QaTestPlan,
     QaTestReport,
 )
-from backend.shared.grounding import FACT_TASKS, numbers, texts
+from backend.shared.grounding import FACT_TASKS, KEY, numbers, texts
 from backend.shared.normalization import (
     dedupe_preserve_order,
     extract_json_from_text,
@@ -329,14 +329,34 @@ def has_only_minor_defects(event: dict) -> bool:
     return bool(defects) and all(_MINOR_SEVERITY.search(defect) for defect in defects) and not _BLOCKING_SEVERITY.search(task_text)
 
 
+def _in_language_of_task(event: dict, english: str, russian: str) -> str:
+    return russian if re.search("[а-яё]", "".join(texts(get_effective_input_data(event))), re.IGNORECASE) else english
+
+
 def severity_note(event: dict) -> dict[str, str]:
     """Small models call any open defect critical. In the language of the task, because they copy the words."""
     if event.get("task_type") not in FACT_TASKS or not has_only_minor_defects(event):
         return {}
-    if re.search("[а-яё]", "".join(texts(get_effective_input_data(event))), re.IGNORECASE):
-        return {"severity_of_open_defects": "Все открытые дефекты мелкие или средние, выпуск они не останавливают."}
-    return {"severity_of_open_defects": "All open defects are of low or medium severity, they do not stop the release."}
+    return {"severity_of_open_defects": _in_language_of_task(
+        event, "All open defects are of low or medium severity, they do not stop the release.",
+        "Все открытые дефекты мелкие или средние, выпуск они не останавливают.",
+    )}
 
+
+_REFUSAL = re.compile(r"\bне\s+готов|\bнельзя\s+выпуск|\bnot\s+(yet\s+)?ready|\b(cannot|can't|must not|should not)\s+be\s+released", re.IGNORECASE)
+
+
+def _soften(event: dict, summary: str, reasoning: list[str], must_fix: list[str], known: list[str]) -> tuple[str, list[str], list[str], list[str]]:
+    """Take back what a small model says about minor defects against the decision and the entered severity."""
+    keys = {key for defect in _entered_list(event, "open_defects") or [] for key in KEY.findall(defect)}
+    minor = [item for item in must_fix if item in known or keys & set(KEY.findall(item))]
+    if _REFUSAL.search(summary) or _BLOCKING_SEVERITY.search(summary):
+        summary = _in_language_of_task(
+            event, "The release is possible with caution: only defects of low or medium severity are open.",
+            "Выпуск возможен с осторожностью: открыты только мелкие и средние дефекты.",
+        )
+    reasoning = [item for item in reasoning if not _REFUSAL.search(item) and not _BLOCKING_SEVERITY.search(item)]
+    return summary, reasoning, [item for item in must_fix if item not in minor], known + [item for item in minor if item not in known]
 
 def build_test_report_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
     # Facts entered by the user win over their retelling by the model.
@@ -368,19 +388,28 @@ def build_test_report_artifact(event: dict, llm_output: dict, provider: str, mod
 def build_release_readiness_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
     release_decision = _normalize_text(llm_output.get("release_decision", "")) or "pending"
     decision_reasoning = _normalize_text_list(llm_output.get("decision_reasoning", []))
+    summary = _normalize_text(llm_output.get("summary", ""))
+    must_fix = _normalize_text_list(llm_output.get("must_fix_before_release", []))
+    known_issues = _normalize_text_list(llm_output.get("acceptable_known_issues", []))
     if release_decision != "not_ready" and _has_blocking_defect(event):
         release_decision = "not_ready"
-        decision_reasoning.insert(0, "An open defect of high or critical severity blocks the release")
-    elif release_decision == "not_ready" and has_only_minor_defects(event):
+        decision_reasoning.insert(0, _in_language_of_task(
+            event, "An open defect of high or critical severity blocks the release", "Открытый серьёзный или критический дефект останавливает выпуск",
+        ))
+    elif has_only_minor_defects(event) and release_decision in ("not_ready", "caution"):
         release_decision = "caution"
-        decision_reasoning.insert(0, "All open defects are of low or medium severity, they do not block the release by themselves")
+        summary, decision_reasoning, must_fix, known_issues = _soften(event, summary, decision_reasoning, must_fix, known_issues)
+        decision_reasoning.insert(0, _in_language_of_task(
+            event, "All open defects are of low or medium severity, they do not block the release by themselves",
+            "Все открытые дефекты мелкие или средние, сами по себе они выпуск не останавливают",
+        ))
 
     artifact = QaReleaseReadinessReport(
-        summary=_normalize_text(llm_output.get("summary", "")),
+        summary=summary,
         release_decision=release_decision,
         decision_reasoning=decision_reasoning,
-        must_fix_before_release=_normalize_text_list(llm_output.get("must_fix_before_release", [])),
-        acceptable_known_issues=_normalize_text_list(llm_output.get("acceptable_known_issues", [])),
+        must_fix_before_release=must_fix,
+        acceptable_known_issues=known_issues,
         follow_up_actions=_normalize_text_list(llm_output.get("follow_up_actions", [])),
         generated_by=build_generated_by(provider, model_name, "release_readiness"),
     )
