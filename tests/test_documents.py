@@ -67,6 +67,18 @@ def test_csv_in_the_encodings_of_spreadsheets(encoding):
     assert extract_text("кейсы.csv", data) == "Номер | Название\nНомер: 1 | Название: Оплата картой\nНомер: 2 | Название: Возврат средств"
 
 
+@pytest.mark.parametrize("name, text, expected", [
+    ("api.csv", "ID;URL;Note\n" + "1;https://api.example.com/v1/payments?lang=en;Готово\n" * 20, "Note: Готово"),
+    ("wiki.html", "<p class='wiki-content' style='margin:0'>Лимит</p>" * 20, "Лимит"),
+])
+def test_russian_windows_files_with_little_text(name, text, expected):
+    assert expected in extract_text(name, text.encode("cp1251"))
+
+
+def test_western_windows_files():
+    assert extract_text("menu.txt", "Café, déjà vu, Größe über 5 €".encode("cp1252")) == "Café, déjà vu, Größe über 5 €"
+
+
 def test_pdf_text():
     assert extract_text("spec.pdf", pdf("The daily purchase limit is 500 EUR")) == "The daily purchase limit is 500 EUR"
 

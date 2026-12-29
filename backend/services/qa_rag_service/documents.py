@@ -44,9 +44,11 @@ def _decode(data: bytes) -> str:
         pass
     if b"\x00" in data[:4096]:
         raise DocumentError("This is not a text file. Supported: PDF, DOCX, XLSX, CSV, Markdown and other text files")
-    # Files of older Windows programs. Cyrillic letters fill the upper half of the code page, accents are rare.
+    # Files of older Windows programs. Cyrillic letters fill the upper half of the code page and stand side by side,
+    # accents stand alone. Counted without the rest of the file, which can be mostly tags, links and numbers.
     upper = sum(byte >= 0xC0 for byte in data)
-    return data.decode("cp1251" if upper > len(data) * 0.2 else "cp1252", errors="replace")
+    side_by_side = sum(len(run) for run in re.findall(rb"[\xc0-\xff]{2,}", data))
+    return data.decode("cp1251" if side_by_side > upper / 2 else "cp1252", errors="replace")
 
 
 def _table(rows: Iterable[Iterable]) -> list[str]:
