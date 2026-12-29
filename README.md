@@ -48,7 +48,7 @@ A result can be copied or downloaded as Markdown. Test cases also as CSV, UTF-8 
 | CSV for TestRail | "Import from CSV", template "Test Case (Text)" | The columns have the names of the standard fields |
 | CSV for Xray | "Test Case Importer" | One row per step, rows with the same `Test ID` are one test |
 
-The columns follow the documentation of these tools; the import itself was not tried in them. A cell that a spreadsheet would run as a formula gets a leading apostrophe.
+The columns follow the documentation of these tools; the import itself was not tried in them. The file for a spreadsheet starts with a byte order mark, so that Excel shows all letters correctly. A cell that a spreadsheet would run as a formula gets a leading apostrophe.
 
 ### Speed and choice of the model
 
@@ -176,7 +176,7 @@ QA_PASSWORD=... bash scripts/test_mvp_v2_chain.sh
 
 The LLM gateway supports `ollama` and, when it is set up, `openai`. Any other `model_provider` is rejected with HTTP 400. Each task type has its own instructions and a JSON schema that Ollama enforces (`backend/services/qa_llm_gateway/prompts.py`). `GET /api/models` tells whether Ollama runs and which models it has. A task without `model_name` uses the default model.
 
-The prompt contains the domain description, its instructions for the model and the best matching fragments of its documents and of the documents for all domains, as many as fit into the context. The result lists them in `used_context`. A task whose text alone does not fit is refused. In a test report, the numbers, tested areas and defects are the ones you enter, not the ones the model writes. An open defect with the word `high`, `critical` or `blocker` always gives the status `not_ready`.
+The prompt contains the domain description, its instructions for the model and the best matching fragments of its documents and of the documents for all domains, as many as fit into the context. The result lists them in `used_context`. A task whose text alone does not fit is refused. In a test report, the numbers, tested areas and defects are the ones you enter, not the ones the model writes. An open defect with the word `high`, `critical` or `blocker`, or its Russian or Ukrainian equivalent such as `критический`, always gives the status `not_ready`.
 
 When the gateway fails or the model returns nothing usable, the task still completes, but with a template. Such results have `"fallback": true` and a `fallback_reason`, both in the artifact and in the `qa.agent.task.completed` event.
 

@@ -14,6 +14,14 @@ Versions follow [Semantic Versioning](https://semver.org).
 - A task is refused when its text does not fit into the model together with the description of the domain.
 - After adding a user, "Give access back" works without reloading the page. The first document is saved in the domain that was just created. A slow page no longer changes the address of the next one.
 - "Try again" keeps a changed story. Texts that the database cannot store give a message instead of an error 500.
+- An open defect with a Russian or Ukrainian severity, such as "критический" or "высокий", gives the status `not_ready` like an English one.
+- A test report no longer contains numbers of the model where the numbers of failed or blocked tests were left empty.
+- Russian files in the encoding of Windows are read correctly when they consist mostly of tags, links or numbers.
+- The CSV file for a spreadsheet shows Russian letters in Excel. The Markdown file has the title of the task and the name of the domain, the test results in the same order as the console, and no value that the console does not show.
+- After somebody else has saved a version, the page of the task shows it without reloading. The editor opens the newest version.
+- A task whose required fields contain only spaces is not sent to the model.
+- Test cases have different IDs also when the model repeats one, and missing values are not shown as "None".
+- The editor of a document asks before it closes with unsaved text. Messages do not cover the button that saves a result. A long name of a domain leaves room for the titles in the list of tasks.
 - Failed backups leave no partial files. An interrupted copy of the data of a version before 1.0 is made again. `restore.sh` lists the copies in `BACKUP_PATH` and swaps the databases in one step.
 
 ## 1.0.0
