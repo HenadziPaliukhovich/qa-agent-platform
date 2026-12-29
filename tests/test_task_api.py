@@ -313,3 +313,16 @@ def test_text_that_the_database_refuses_is_explained(client, monkeypatch):
     monkeypatch.setattr(task_api, "get_conn", refuse)
     response = client.get("/api/tasks?q=%00")
     assert (response.status_code, response.json()["detail"]["error"]["code"]) == (400, "invalid_text")
+
+
+@pytest.mark.parametrize("empty", [{}, {"title": "  ", "criteria": ["", " "]}, {"domain_id": "d1", "observed_results": {}}])
+def test_a_task_without_text_is_refused(client, db, empty):
+    response = create(client, input=empty)
+    assert (response.status_code, response.json()["detail"]["error"]["code"]) == (422, "input_empty")
+    assert task_api.producer.sent == []
+
+
+def test_an_error_in_an_edited_result_names_its_field():
+    with pytest.raises(task_api.ValidationError) as raised:
+        task_api.ARTIFACT_ADAPTER.validate_python({**BUNDLE, "test_cases": "none"})
+    assert [error["loc"] for error in raised.value.errors()] == [("qa_test_case_bundle", "test_cases")]

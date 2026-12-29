@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
-from typing import Dict, Any, Literal, Optional
+from typing import Annotated, Dict, Any, Literal, Optional
 from urllib.parse import quote
 import json
 import logging
@@ -28,6 +28,7 @@ from backend.services.qa_task_api.limits import BodyLimitMiddleware, SecurityHea
 from backend.shared import VERSION
 from backend.shared.artifacts import ArtifactPayload, in_reading_order
 from backend.shared.errors import refuse_text
+from backend.shared.grounding import texts
 from backend.shared.logs import AccessLogMiddleware
 from backend.shared.tokens import PROMPT_BUDGET, estimate_tokens
 
@@ -126,7 +127,8 @@ ALLOWED_TASK_TYPES = {
     "release_readiness",
 }
 
-ARTIFACT_ADAPTER = TypeAdapter(ArtifactPayload)
+# By the type of the result, so an error names the wrong field and not a field of another type.
+ARTIFACT_ADAPTER = TypeAdapter(Annotated[ArtifactPayload, Field(discriminator="artifact_type")])
 
 producer: KafkaProducer | None = None
 
@@ -527,6 +529,12 @@ def _check_input_size(input_data: dict, domain: dict | None = None) -> None:
         )
 
 
+def _check_input_text(input_data: dict) -> None:
+    """Without a text the model invents a feature of its own."""
+    if not any(text.strip() for key, value in input_data.items() if key != "domain_id" for text in texts(value)):
+        raise api_error(422, "input_empty", "The task has no text. Describe what to work on")
+
+
 def _submit_task(req: TaskCreateRequest, user: dict, retry_of: str | None = None) -> dict:
     if req.task_type not in ALLOWED_TASK_TYPES:
         raise HTTPException(
@@ -537,6 +545,7 @@ def _submit_task(req: TaskCreateRequest, user: dict, retry_of: str | None = None
             },
         )
 
+    _check_input_text(req.input)
     _check_input_size(req.input)
     task_id = f"task-{uuid4().hex[:12]}"
     story = " ".join((req.story or "").split()) or None

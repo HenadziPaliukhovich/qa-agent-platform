@@ -9,6 +9,7 @@ KEY = re.compile(r"\b(?!TC-\d)[A-Z][A-Z0-9]+-\d+\b")
 NUMBER = re.compile(r"(?<![\w.,-])\d+(?:[.,]\d+)?")
 # Only these tasks retell facts. A test case or a question may use any example.
 FACT_TASKS = {"test_report", "release_readiness"}
+PERCENT = re.compile(r"(?<![\w.,-])(\d+(?:[.,]\d+)?)\s?%")
 SERVICE_FIELDS = {"schema_version", "artifact_type", "generated_by", "fallback_reason", "domain_id", "used_context", "source_context"}
 
 
@@ -32,4 +33,8 @@ def find_unverified(task_type: str, artifact: dict, sources: Any) -> list[str]:
         # Totals such as "128 executed" and counts such as "2 open defects" are fine.
         known = {*entered, *range(11), 100.0, sum(entered), *(a + b for a in entered for b in entered)}
         found += [text for value, text in sorted(numbers(answer).items()) if value not in known]
+    elif task_type == "test_plan":
+        # A target such as "95% passed" is a decision of the team. "100%" only means "all".
+        entered = {*numbers(source), 100.0}
+        found += [f"{text}%" for text in dict.fromkeys(PERCENT.findall(answer)) if float(text.replace(",", ".")) not in entered]
     return found[:20]

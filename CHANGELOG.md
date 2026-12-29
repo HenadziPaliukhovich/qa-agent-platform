@@ -20,6 +20,11 @@ Versions follow [Semantic Versioning](https://semver.org).
 - The CSV file for a spreadsheet shows Russian letters in Excel. The Markdown file has the title of the task and the name of the domain, the test results in the same order as the console, and no value that the console does not show.
 - After somebody else has saved a version, the page of the task shows it without reloading. The editor opens the newest version.
 - A task whose required fields contain only spaces is not sent to the model.
+- Open defects of only low or medium severity no longer give `not_ready`: the decision is at most `caution`.
+- A percentage in a test plan that is neither in the task nor in the documents is listed as not verified.
+- A task without any text and files of programs and archives are refused with a message, also through the API.
+- An error in an edited result names the wrong field.
+- A second copy of the platform on the same computer builds an image of its own.
 - Test cases have different IDs also when the model repeats one, and missing values are not shown as "None".
 - The editor of a document asks before it closes with unsaved text. Messages do not cover the button that saves a result. A long name of a domain leaves room for the titles in the list of tasks.
 - Failed backups leave no partial files. An interrupted copy of the data of a version before 1.0 is made again. `restore.sh` lists the copies in `BACKUP_PATH` and swaps the databases in one step.

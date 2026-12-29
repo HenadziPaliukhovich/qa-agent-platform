@@ -11,7 +11,7 @@ from backend.shared.artifacts import (
     QaTestPlan,
     QaTestReport,
 )
-from backend.shared.grounding import numbers, texts
+from backend.shared.grounding import FACT_TASKS, numbers, texts
 from backend.shared.normalization import (
     dedupe_preserve_order,
     extract_json_from_text,
@@ -312,8 +312,30 @@ _BLOCKING_SEVERITY = re.compile(
 )
 
 
+_MINOR_SEVERITY = re.compile(
+    r"\b(low|medium|minor|trivial|низк(ий|ая|ое)|средн(ий|яя|ее)|незначительн(ый|ая|ое)|мелк(ий|ая|ое)|низьк(ий|а|е)|середн(ій|я|є))\b",
+    re.IGNORECASE,
+)
+
+
 def _has_blocking_defect(event: dict) -> bool:
     return any(_BLOCKING_SEVERITY.search(defect) for defect in _entered_list(event, "open_defects") or [])
+
+
+def has_only_minor_defects(event: dict) -> bool:
+    """The user named the severity of every open defect, and nothing in the task sounds like a reason to stop a release."""
+    defects = _entered_list(event, "open_defects") or []
+    task_text = "\n".join(texts(get_effective_input_data(event)))
+    return bool(defects) and all(_MINOR_SEVERITY.search(defect) for defect in defects) and not _BLOCKING_SEVERITY.search(task_text)
+
+
+def severity_note(event: dict) -> dict[str, str]:
+    """Small models call any open defect critical. In the language of the task, because they copy the words."""
+    if event.get("task_type") not in FACT_TASKS or not has_only_minor_defects(event):
+        return {}
+    if re.search("[а-яё]", "".join(texts(get_effective_input_data(event))), re.IGNORECASE):
+        return {"severity_of_open_defects": "Все открытые дефекты мелкие или средние, выпуск они не останавливают."}
+    return {"severity_of_open_defects": "All open defects are of low or medium severity, they do not stop the release."}
 
 
 def build_test_report_artifact(event: dict, llm_output: dict, provider: str, model_name: str) -> dict:
@@ -324,6 +346,8 @@ def build_test_report_artifact(event: dict, llm_output: dict, provider: str, mod
         tested_scope = _normalize_text_list(llm_output.get("tested_scope", []))
         not_tested_scope = not_tested_scope or _normalize_text_list(llm_output.get("not_tested_scope", []))
     signoff_status = _normalize_text(llm_output.get("signoff_status", "")) or "pending"
+    if signoff_status == "not_ready" and has_only_minor_defects(event):
+        signoff_status = "caution"
 
     artifact = QaTestReport(
         summary=_normalize_text(llm_output.get("summary", "")),
@@ -347,6 +371,9 @@ def build_release_readiness_artifact(event: dict, llm_output: dict, provider: st
     if release_decision != "not_ready" and _has_blocking_defect(event):
         release_decision = "not_ready"
         decision_reasoning.insert(0, "An open defect of high or critical severity blocks the release")
+    elif release_decision == "not_ready" and has_only_minor_defects(event):
+        release_decision = "caution"
+        decision_reasoning.insert(0, "All open defects are of low or medium severity, they do not block the release by themselves")
 
     artifact = QaReleaseReadinessReport(
         summary=_normalize_text(llm_output.get("summary", "")),

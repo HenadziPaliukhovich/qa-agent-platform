@@ -89,6 +89,7 @@ def test_pdf_text():
     ("broken.pdf", b"not a pdf at all", "damaged"),
     ("fake.docx", b"PK\x03\x04 nothing", "damaged"),
     ("old.doc", b"\xd0\xcf\x11\xe0", "Save the document as DOCX"),
+    ("x.exe", b"MZ\x00\x00", "not a text file"), ("firmware.bin", b"\x7fELF\x02\x01\x01\x00\x00", "not a text file"),
     ("photo.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe", "not a text file"),
     ("empty.md", b" \n ", "no text"),
 ])

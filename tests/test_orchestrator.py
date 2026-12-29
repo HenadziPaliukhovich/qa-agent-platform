@@ -392,6 +392,7 @@ def test_a_point_is_reported_in_one_field_only():
 @pytest.mark.parametrize("task_type, answer, unverified", [
     ("release_readiness", "Fix PAY-812 and LOB-78. 118 of 128 tests passed, 97% pass", ["LOB-78", "97"]),
     ("test_case_generation", "TC-001: pay 501 EUR, see PAY-812", []),
+    ("test_plan", "90% passing rate, 95 % of P1, 100% executed, 118 tests, 3 days", ["90%", "95%"]),
 ])
 def test_invented_keys_and_numbers_are_named(task_type, answer, unverified):
     sources = [{"open_defects": ["PAY-812 high: credited twice"], "observed_results": {"passed": 118, "failed": 10}}, None]
@@ -448,6 +449,22 @@ def test_an_open_severe_defect_blocks_the_release_in_any_language(services, defe
     event = {"input": {"title": "Релиз", "open_defects": [defect]}}
     assert run(make_event("test_report", **event))["signoff_status"] == status
     assert run(make_event("release_readiness", **event))["release_decision"] == status
+
+
+@pytest.mark.parametrize("fields, status", [
+    ({"open_defects": ["CAB-41 low: опечатка в подсказке"]}, "caution"),
+    ({"open_defects": ["CAB-41 низкий: опечатка", "CAB-42 medium: slow list"]}, "caution"),
+    ({"open_defects": ["CAB-41: опечатка в подсказке"]}, "not_ready"),
+    ({"open_defects": ["CAB-41 low: опечатка"], "notes": "Есть критический дефект в оплате"}, "not_ready"),
+    ({"open_defects": []}, "not_ready"),
+])
+def test_minor_defects_alone_do_not_stop_the_release(services, fields, status):
+    model_output(services, summary="Нельзя", signoff_status="not_ready", release_decision="not_ready")
+    event = {"input": {"title": "Релиз", **fields}}
+    assert run(make_event("test_report", **event))["signoff_status"] == status
+    assert run(make_event("release_readiness", **event))["release_decision"] == status
+    told = "SEVERITY OF OPEN DEFECTS" in clients.build_task_prompt({**event["input"], **clients.severity_note(make_event("release_readiness", **event))}, {}, [])
+    assert told == (status == "caution")
 
 
 @pytest.mark.parametrize("fields, counts", [
