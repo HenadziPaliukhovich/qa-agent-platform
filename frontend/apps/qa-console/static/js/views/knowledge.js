@@ -109,9 +109,15 @@ export async function knowledgeView(root, page) {
       let dirty = false;
       form.addEventListener('input', () => { dirty = true; });
       // Escape must not throw away a long text without a question.
-      dialog.addEventListener('cancel', event => {
+      const keep = event => {
         if (dirty && !window.confirm('Close without saving the changes?')) event.preventDefault();
-      });
+        return event.defaultPrevented;
+      };
+      dialog.addEventListener('cancel', keep);
+      // Before the dialog closes itself.
+      dialog.addEventListener('click', event => {
+        if (event.target.closest('[data-close]') && keep(event)) event.stopImmediatePropagation();
+      }, true);
       onSubmit(form, async data => {
         const text = data.get('raw_content');
         const common = { title: data.get('title').trim(), tags: splitBy(data.get('tags'), ','), file_name: file?.file_name || null, ...(file && { base_version: file.version }) };

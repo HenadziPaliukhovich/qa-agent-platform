@@ -21,6 +21,8 @@ MAX_UNPACKED_BYTES = 150 * 1024 * 1024
 READ_TIMEOUT_SECONDS = 60
 READ_MEMORY_BYTES = 400 * 1024 * 1024
 
+NOT_TEXT = "This is not a text file. Supported: PDF, DOCX, XLSX, CSV, Markdown and other text files"
+PROGRAMS = {".exe", ".dll", ".msi", ".scr", ".dmg", ".pkg", ".apk", ".jar", ".zip", ".rar", ".7z", ".gz", ".tar"}
 OLD_OFFICE = {".doc": "DOCX", ".xls": "XLSX", ".rtf": "DOCX", ".odt": "DOCX", ".ods": "XLSX", ".ppt": "PDF", ".pptx": "PDF"}
 
 
@@ -38,15 +40,21 @@ def _clean(text: str) -> str:
 def _decode(data: bytes) -> str:
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return data.decode("utf-16", errors="replace")
+    start = data[:4096]
+    # Zero bytes alone can be UTF-16 without its mark.
+    if b"\x00" in start and re.search(rb"[\x01-\x08\x0e-\x1a]", start):
+        raise DocumentError(NOT_TEXT)
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
-    if b"\x00" in data[:4096]:
-        raise DocumentError("This is not a text file. Supported: PDF, DOCX, XLSX, CSV, Markdown and other text files")
-    # Files of older Windows programs. Cyrillic letters fill the upper half of the code page, accents are rare.
+    if b"\x00" in start:
+        raise DocumentError(NOT_TEXT)
+    # Files of older Windows programs. Cyrillic letters fill the upper half of the code page and stand side by side,
+    # accents stand alone. Counted without the rest of the file, which can be mostly tags, links and numbers.
     upper = sum(byte >= 0xC0 for byte in data)
-    return data.decode("cp1251" if upper > len(data) * 0.2 else "cp1252", errors="replace")
+    side_by_side = sum(len(run) for run in re.findall(rb"[\xc0-\xff]{2,}", data))
+    return data.decode("cp1251" if side_by_side > upper / 2 else "cp1252", errors="replace")
 
 
 def _table(rows: Iterable[Iterable]) -> list[str]:
@@ -169,6 +177,8 @@ def extract_text(file_name: str, data: bytes) -> str:
         raise DocumentError(f"The file is larger than {MAX_FILE_BYTES // 1024 // 1024} MB")
     if suffix in OLD_OFFICE:
         raise DocumentError(f"{suffix} files are not supported. Save the document as {OLD_OFFICE[suffix]}")
+    if suffix in PROGRAMS:
+        raise DocumentError(NOT_TEXT)
     reader = READERS.get(suffix, _decode)
     try:
         text = _clean(reader(data))

@@ -2,7 +2,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.stub.yml up -d --build
 services:
   stub_ollama:
-    image: qa-agent-platform:local
+    image: ${COMPOSE_PROJECT_NAME:-qa-agent-platform}:local
     build: .
     networks: [internal]
     environment:

@@ -353,6 +353,76 @@ def test_a_slow_page_does_not_change_the_address_of_the_next_one(page: Page):
     page.reload()
 
 
+def test_a_newer_version_is_shown_after_a_conflict(page: Page, new_page):
+    choose(page, "test_plan", title=f"Two editors {SUFFIX}", requirement_text=REQUIREMENT)
+    run_task(page)
+    other = new_page()
+    log_in(other, ADMIN, CHANGED_PASSWORD)
+    expect(other.get_by_role("heading", level=1)).to_have_text("Work")
+    other.goto(page.url)
+    for editor, text in ((page, "Text of the first"), (other, "Text of the second")):
+        editor.get_by_role("button", name="Edit", exact=True).click()
+        editor.locator('#result-form [name="summary"]').fill(text)
+    other.get_by_role("button", name="Save version 2").click()
+    toast(other, "Version 2 saved.")
+    save = page.get_by_role("button", name="Save version 2")
+    save.click()
+    toast(page, "Version 2 was saved in the meantime")
+    # The message leaves the buttons free.
+    save.click(trial=True, timeout=2000)
+    page.locator('[data-action="edit-cancel"]').click()
+    page.get_by_role("dialog").get_by_role("button", name="Leave").click()
+    expect(page.locator("#result-view .lead")).to_have_text("Text of the second")
+
+    # The page of the other person is older now, and the editor still opens the newest version.
+    page.get_by_role("button", name="Edit", exact=True).click()
+    page.locator('#result-form [name="summary"]').fill("Third text")
+    page.get_by_role("button", name="Save version 3").click()
+    toast(page, "Version 3 saved.")
+    other.get_by_role("button", name="Approve").click()
+    other.get_by_role("dialog").get_by_role("button", name="Approve").click()
+    toast(other, "Version 3 was saved in the meantime")
+    expect(other.locator("#result-view .lead")).to_have_text("Third text")
+
+
+def test_only_spaces_are_not_a_task(page: Page):
+    choose(page, "test_plan", title="   ", requirement_text="  ")
+    page.locator("#task-form").get_by_role("button", name="Run task").click()
+    toast(page, "Fill in: Title, What is being released.")
+    expect(page).to_have_url(re.compile("#/new$"))
+
+
+def test_unsaved_text_of_a_document_is_not_lost(page: Page):
+    open_view(page, "Knowledge")
+    page.get_by_role("button", name="Write text").click()
+    form = page.locator("#context-form")
+    text = form.get_by_role("textbox", name="Text")
+    text.fill("A long text")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    form.get_by_role("button", name="Cancel").click()
+    expect(text).to_have_value("A long text")
+    page.once("dialog", lambda dialog: dialog.accept())
+    form.get_by_role("button", name="Cancel").click()
+    expect(form).to_have_count(0)
+
+
+def test_long_name_of_a_domain_leaves_room_for_titles(page: Page):
+    page.route("**/api/domains", lambda route: route.fulfill(json={"domains": [{
+        "domain_id": "long", "name": "Payments and refunds of players in all countries and currencies of the platform", "context_files_count": 0,
+    }]}))
+    page.route("**/api/tasks?*", lambda route: route.fulfill(json={"total": 1, "tasks": [{
+        "task_id": "task-1", "task_type": "test_plan", "state": "failed", "domain_id": "long", "created_by": "Ann Tester",
+        "created_at": "2026-01-01T10:00:00Z", "input": {"input": {"title": "Regression of the shop before the release"}},
+    }]}))
+    open_view(page, "Account")
+    open_view(page, "Work")
+    title = page.locator("#task-list tbody td").first
+    expect(title).to_contain_text("Regression")
+    assert title.bounding_box()["width"] > 300
+    page.unroute("**/api/domains")
+    page.unroute("**/api/tasks?*")
+
+
 def test_task_is_cancelled_and_deleted(page: Page):
     token = page.request.get(f"{BASE_URL}/api/auth/me").json()["csrf_token"]
     title = f"Cancel me {SUFFIX}"

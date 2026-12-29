@@ -5,7 +5,7 @@ from typing import Any
 
 import requests
 
-from backend.services.qa_orchestrator.builders import build_task_prompt
+from backend.services.qa_orchestrator.builders import build_task_prompt, severity_note
 from backend.services.qa_orchestrator.utils import get_effective_input_data
 from backend.shared.resilience import MaxRetriesExceeded, retry_with_backoff
 
@@ -169,7 +169,7 @@ def _describe_gateway_error(exc: Exception) -> str:
 def call_llm_gateway(event: dict, context: list[dict] | None = None) -> dict:
     input_data = get_effective_input_data(event)
     task_type = event.get("task_type", "test_case_generation")
-    prompt = build_task_prompt(input_data, event.get("domain") or {}, context or [])
+    prompt = build_task_prompt({**input_data, **severity_note(event)}, event.get("domain") or {}, context or [])
 
     def generate():
         response = requests.post(

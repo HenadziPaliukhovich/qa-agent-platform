@@ -170,4 +170,8 @@ def in_reading_order(result: dict | None) -> dict | None:
     if not isinstance(result, dict):
         return result
     order = _FIELD_ORDER.get(result.get("artifact_type"), {})
-    return dict(sorted(result.items(), key=lambda item: order.get(item[0], len(order))))
+    ordered = dict(sorted(result.items(), key=lambda item: order.get(item[0], len(order))))
+    counts = ordered.get("pass_fail_blocked")
+    if isinstance(counts, dict):
+        ordered["pass_fail_blocked"] = {name: counts[name] for name in PassFailBlocked.model_fields if name in counts}
+    return ordered

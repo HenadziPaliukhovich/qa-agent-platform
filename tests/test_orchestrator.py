@@ -347,7 +347,7 @@ def test_retrieval_policy_limits_the_context(services, value, limit):
 def test_entered_test_counts_win_over_the_model(services):
     model_output(services, summary="ok", pass_fail_blocked={"passed": 1, "failed": 9, "blocked": 5})
     artifact = run(make_event("test_report", input={"observed_results": {"passed": 41, "failed": 4}}))
-    assert artifact["pass_fail_blocked"] == {"passed": 41, "failed": 4, "blocked": 5}
+    assert artifact["pass_fail_blocked"] == {"passed": 41, "failed": 4, "blocked": 0}
 
 
 @pytest.mark.parametrize("score, health", [(85, "green"), (60, "yellow"), (20, "red")])
@@ -392,6 +392,7 @@ def test_a_point_is_reported_in_one_field_only():
 @pytest.mark.parametrize("task_type, answer, unverified", [
     ("release_readiness", "Fix PAY-812 and LOB-78. 118 of 128 tests passed, 97% pass", ["LOB-78", "97"]),
     ("test_case_generation", "TC-001: pay 501 EUR, see PAY-812", []),
+    ("test_plan", "90% passing rate, 95 % of P1, 100% executed, 118 tests, 3 days", ["90%", "95%"]),
 ])
 def test_invented_keys_and_numbers_are_named(task_type, answer, unverified):
     sources = [{"open_defects": ["PAY-812 high: credited twice"], "observed_results": {"passed": 118, "failed": 10}}, None]
@@ -436,3 +437,42 @@ def test_a_stored_result_is_not_turned_into_a_failure(db):
     worker.get_conn = db
     worker.publish_status("task-1", "failed", "topic")
     assert db.executed("state in ('running', %s)") == [("failed", True, "task-1", "failed")]
+
+
+@pytest.mark.parametrize("defect, status", [
+    ("BUG-17 критический: двойное списание", "not_ready"), ("BUG-17 (высокая): двойное списание", "not_ready"),
+    ("BUG-17 Блокер", "not_ready"), ("BUG-17 критична: подвійне списання", "not_ready"), ("BUG-17 high: charged twice", "not_ready"),
+    ("BUG-21 низкий: иконка", "ready"), ("BUG-22 low: высота кнопки", "ready"),
+])
+def test_an_open_severe_defect_blocks_the_release_in_any_language(services, defect, status):
+    model_output(services, summary="Всё хорошо", signoff_status="ready", release_decision="ready")
+    event = {"input": {"title": "Релиз", "open_defects": [defect]}}
+    assert run(make_event("test_report", **event))["signoff_status"] == status
+    assert run(make_event("release_readiness", **event))["release_decision"] == status
+
+
+@pytest.mark.parametrize("fields, status", [
+    ({"open_defects": ["CAB-41 low: опечатка в подсказке"]}, "caution"),
+    ({"open_defects": ["CAB-41 низкий: опечатка", "CAB-42 medium: slow list"]}, "caution"),
+    ({"open_defects": ["CAB-41: опечатка в подсказке"]}, "not_ready"),
+    ({"open_defects": ["CAB-41 low: опечатка"], "notes": "Есть критический дефект в оплате"}, "not_ready"),
+    ({"open_defects": []}, "not_ready"),
+])
+def test_minor_defects_alone_do_not_stop_the_release(services, fields, status):
+    model_output(services, summary="Нельзя", signoff_status="not_ready", release_decision="not_ready")
+    event = {"input": {"title": "Релиз", **fields}}
+    assert run(make_event("test_report", **event))["signoff_status"] == status
+    assert run(make_event("release_readiness", **event))["release_decision"] == status
+    told = "SEVERITY OF OPEN DEFECTS" in clients.build_task_prompt({**event["input"], **clients.severity_note(make_event("release_readiness", **event))}, {}, [])
+    assert told == (status == "caution")
+
+
+@pytest.mark.parametrize("fields, counts", [
+    ({"observed_results": {"passed": 10}}, (10, 0, 0)),
+    ({"notes": "118 cases passed, 2 failed"}, (118, 2, 0)),
+    ({}, (0, 0, 0)),
+])
+def test_the_model_does_not_add_numbers_to_the_report(services, fields, counts):
+    model_output(services, summary="Tested", pass_fail_blocked={"passed": 118, "failed": 2, "blocked": 3})
+    result = run(make_event("test_report", input={"title": "Shop", **fields}))["pass_fail_blocked"]
+    assert (result["passed"], result["failed"], result["blocked"]) == counts

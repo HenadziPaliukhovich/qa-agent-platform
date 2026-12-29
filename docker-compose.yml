@@ -1,7 +1,8 @@
 # The console is the only published port. Secrets come from .env, see scripts/init-env.sh.
 
+# Named after the project: a second copy on the same computer must not replace the image of the first.
 x-service: &service
-  image: qa-agent-platform:local
+  image: ${COMPOSE_PROJECT_NAME:-qa-agent-platform}:local
   build: .
   restart: unless-stopped
   read_only: true

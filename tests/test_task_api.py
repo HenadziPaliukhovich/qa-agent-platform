@@ -156,6 +156,19 @@ def test_export(client, db, query, content_type, extension, text):
     assert text in response.text
 
 
+def test_csv_for_a_spreadsheet_names_its_encoding(client, db):
+    stored_task(db, result=BUNDLE)
+    assert client.get("/api/tasks/task-1/export?format=csv").content.startswith("\ufeff".encode())
+    assert client.get("/api/tasks/task-1/export?format=jira").content.startswith(b'"Summary"')
+
+
+def test_markdown_names_the_task_and_the_domain(client, db):
+    stored_task(db, result={**BUNDLE, "domain_id": "dom-1"})
+    db.answer("select name from domains", [("Платежи",)])
+    assert "- Title: T\n- Task: task-1\n" in (text := client.get("/api/tasks/task-1/export").text)
+    assert "- Domain: Платежи\n" in text
+
+
 def test_csv_export_needs_test_cases(client, db):
     stored_task(db, result={"artifact_type": "qa_test_plan"})
     assert client.get("/api/tasks/task-1/export?format=csv").status_code == 400
@@ -300,3 +313,16 @@ def test_text_that_the_database_refuses_is_explained(client, monkeypatch):
     monkeypatch.setattr(task_api, "get_conn", refuse)
     response = client.get("/api/tasks?q=%00")
     assert (response.status_code, response.json()["detail"]["error"]["code"]) == (400, "invalid_text")
+
+
+@pytest.mark.parametrize("empty", [{}, {"title": "  ", "criteria": ["", " "]}, {"domain_id": "d1", "observed_results": {}}])
+def test_a_task_without_text_is_refused(client, db, empty):
+    response = create(client, input=empty)
+    assert (response.status_code, response.json()["detail"]["error"]["code"]) == (422, "input_empty")
+    assert task_api.producer.sent == []
+
+
+def test_an_error_in_an_edited_result_names_its_field():
+    with pytest.raises(task_api.ValidationError) as raised:
+        task_api.ARTIFACT_ADAPTER.validate_python({**BUNDLE, "test_cases": "none"})
+    assert [error["loc"] for error in raised.value.errors()] == [("qa_test_case_bundle", "test_cases")]

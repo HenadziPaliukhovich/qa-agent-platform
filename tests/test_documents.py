@@ -67,6 +67,18 @@ def test_csv_in_the_encodings_of_spreadsheets(encoding):
     assert extract_text("кейсы.csv", data) == "Номер | Название\nНомер: 1 | Название: Оплата картой\nНомер: 2 | Название: Возврат средств"
 
 
+@pytest.mark.parametrize("name, text, expected", [
+    ("api.csv", "ID;URL;Note\n" + "1;https://api.example.com/v1/payments?lang=en;Готово\n" * 20, "Note: Готово"),
+    ("wiki.html", "<p class='wiki-content' style='margin:0'>Лимит</p>" * 20, "Лимит"),
+])
+def test_russian_windows_files_with_little_text(name, text, expected):
+    assert expected in extract_text(name, text.encode("cp1251"))
+
+
+def test_western_windows_files():
+    assert extract_text("menu.txt", "Café, déjà vu, Größe über 5 €".encode("cp1252")) == "Café, déjà vu, Größe über 5 €"
+
+
 def test_pdf_text():
     assert extract_text("spec.pdf", pdf("The daily purchase limit is 500 EUR")) == "The daily purchase limit is 500 EUR"
 
@@ -77,6 +89,7 @@ def test_pdf_text():
     ("broken.pdf", b"not a pdf at all", "damaged"),
     ("fake.docx", b"PK\x03\x04 nothing", "damaged"),
     ("old.doc", b"\xd0\xcf\x11\xe0", "Save the document as DOCX"),
+    ("x.exe", b"MZ\x00\x00", "not a text file"), ("firmware.bin", b"\x7fELF\x02\x01\x01\x00\x00", "not a text file"),
     ("photo.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe", "not a text file"),
     ("empty.md", b" \n ", "no text"),
 ])

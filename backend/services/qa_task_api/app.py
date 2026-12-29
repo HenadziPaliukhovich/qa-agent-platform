@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
-from typing import Dict, Any, Literal, Optional
+from typing import Annotated, Dict, Any, Literal, Optional
 from urllib.parse import quote
 import json
 import logging
@@ -28,6 +28,7 @@ from backend.services.qa_task_api.limits import BodyLimitMiddleware, SecurityHea
 from backend.shared import VERSION
 from backend.shared.artifacts import ArtifactPayload, in_reading_order
 from backend.shared.errors import refuse_text
+from backend.shared.grounding import texts
 from backend.shared.logs import AccessLogMiddleware
 from backend.shared.tokens import PROMPT_BUDGET, estimate_tokens
 
@@ -126,7 +127,8 @@ ALLOWED_TASK_TYPES = {
     "release_readiness",
 }
 
-ARTIFACT_ADAPTER = TypeAdapter(ArtifactPayload)
+# By the type of the result, so an error names the wrong field and not a field of another type.
+ARTIFACT_ADAPTER = TypeAdapter(Annotated[ArtifactPayload, Field(discriminator="artifact_type")])
 
 producer: KafkaProducer | None = None
 
@@ -527,6 +529,12 @@ def _check_input_size(input_data: dict, domain: dict | None = None) -> None:
         )
 
 
+def _check_input_text(input_data: dict) -> None:
+    """Without a text the model invents a feature of its own."""
+    if not any(text.strip() for key, value in input_data.items() if key != "domain_id" for text in texts(value)):
+        raise api_error(422, "input_empty", "The task has no text. Describe what to work on")
+
+
 def _submit_task(req: TaskCreateRequest, user: dict, retry_of: str | None = None) -> dict:
     if req.task_type not in ALLOWED_TASK_TYPES:
         raise HTTPException(
@@ -537,6 +545,7 @@ def _submit_task(req: TaskCreateRequest, user: dict, retry_of: str | None = None
             },
         )
 
+    _check_input_text(req.input)
     _check_input_size(req.input)
     task_id = f"task-{uuid4().hex[:12]}"
     story = " ".join((req.story or "").split()) or None
@@ -1062,9 +1071,19 @@ def _get_stored_task_or_404(task_id: str) -> tuple[str, dict, dict | None]:
     return row[0], _safe_json_load(row[1]) or {}, in_reading_order(_safe_json_load(row[2]))
 
 
+def _domain_name(domain_id: str | None) -> str:
+    if not domain_id:
+        return ""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("select name from domains where domain_id = %s", (domain_id,))
+            row = cur.fetchone()
+    return row[0] if row else ""
+
+
 @app.get("/api/tasks/{task_id}/export")
 def export_task_result(task_id: str, format: Literal["markdown", "csv", "jira", "testrail", "xray"] = "markdown"):
-    state, _, result = _get_stored_task_or_404(task_id)
+    state, request_payload, result = _get_stored_task_or_404(task_id)
     if state != "completed" or not result:
         raise HTTPException(
             status_code=409,
@@ -1090,8 +1109,14 @@ def export_task_result(task_id: str, format: Literal["markdown", "csv", "jira", 
                 },
             )
         content, media_type, extension = CSV_EXPORTS[format](result["test_cases"]), "text/csv", "csv"
+        if format == "csv":
+            # Without this mark Excel reads the file in the code page of the computer and damages all other letters.
+            content = "\ufeff" + content
     else:
-        content, media_type, extension = result_to_markdown(task_id, result), "text/markdown", "md"
+        input_data = request_payload.get("input") or {}
+        title = str(input_data.get("title") or input_data.get("story_title") or "")
+        content = result_to_markdown(task_id, result, title, _domain_name(result.get("domain_id")))
+        media_type, extension = "text/markdown", "md"
 
     return Response(
         content=content,

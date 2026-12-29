@@ -110,7 +110,8 @@ TASKS: dict[str, dict[str, Any]] = {
             "Every sentence of the requirement and every acceptance criterion needs a test case.",
             "Each test case checks one thing. Titles are unique and say what is checked.",
             "Steps are user actions in order, without their results. Use concrete values. The expected result is observable.",
-            "When there is a limit, test the exact limit and the value just above it.",
+            "When there is a limit, test the exact limit and the value just above it. "
+            "'Up to N' and 'at most N' include N: N is accepted, only more than N is refused.",
         ),
         "schema": _object(
             summary=_text("1-2 sentences: what the test cases cover"),
